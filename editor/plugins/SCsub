@@ -5,8 +5,10 @@ Import("env")
 
 env.add_source_files(env.editor_sources, "*.cpp")
 
-if env["mcp_bridge"]:
-    import editor_builders
+import editor_builders
 
+env.CommandNoCache("rust_cargo.gen.h", "rust_cargo.py", env.Run(editor_builders.make_rust_cargo))
+
+if env["mcp_bridge"]:
     env.CommandNoCache("mcp/tools.gen.h", "mcp/tools.json", env.Run(editor_builders.make_mcp_tools))
     env.add_source_files(env.editor_sources, "mcp/*.cpp")

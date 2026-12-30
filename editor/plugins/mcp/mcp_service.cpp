@@ -58,6 +58,8 @@
 #include "editor/debugger/script_editor_debugger.h"
 #include "editor/editor_node.h"
 #include "editor/editor_undo_redo_manager.h"
+#include "editor/plugins/rust_editor_plugin.h"
+#include "editor/plugins/rust_project.h"
 #include "scene/main/viewport.h"
 #include "scene/resources/texture.h"
 #include "scene/resources/packed_scene.h"
@@ -90,6 +92,35 @@ String editor_registration_path() {
 
 String jsonrpc_version() {
 	return "2.0";
+}
+
+String validate_rust_arguments(const Dictionary &p_args) {
+	const Variant action_value = p_args.get("action", Variant());
+	if (action_value.get_type() != Variant::STRING) {
+		return "Expected a Rust action string.";
+	}
+	const String action = action_value;
+	if (action != "status" && action != "inspect" && action != "create" && action != "add_node" &&
+			action != "check" && action != "build" && action != "clippy" && action != "test" && action != "reload" && action != "toolchain") {
+		return "Unknown Rust action.";
+	}
+	const bool has_class = p_args.has("class_name");
+	if (p_args.size() != (has_class ? 2 : 1)) {
+		return "Only action and class_name are accepted.";
+	}
+	if (action == "add_node" && !has_class) {
+		return "add_node requires class_name.";
+	}
+	if (has_class) {
+		if (action != "create" && action != "add_node" && action != "inspect") {
+			return "class_name is only valid for create, add_node or inspect.";
+		}
+		const Variant class_name = p_args["class_name"];
+		if (class_name.get_type() != Variant::STRING || !RustProject::is_valid_class_name(class_name)) {
+			return "Expected a Rust class name starting with an uppercase ASCII letter.";
+		}
+	}
+	return String();
 }
 } // namespace
 
@@ -394,6 +425,32 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			MCPLook *look = memnew(MCPLook);
 			_begin_operation(look, request_id, 10000);
 			look->capture(args, callable_mp(this, &MCPService::_finish_operation));
+			return {};
+		}
+		if (name == "godot.rust") {
+			// Only the Rust plugin may authorize native code. Never consult MCP trust or confirmation tokens.
+			const String validation_error = validate_rust_arguments(args);
+			if (!validation_error.is_empty()) {
+				return _make_error(request_id, -32602, validation_error);
+			}
+			RustEditorPlugin *rust = RustEditorPlugin::get_singleton();
+			if (!rust) {
+				return _make_error(request_id, -32040, "Rust editor integration is unavailable.");
+			}
+			_append_audit(name, "requested", args["action"]);
+			// request() may complete synchronously. Keep the callable alive across that call.
+			const Callable done = callable_mp(this, &MCPService::_finish_rust_operation).bind(connection_generation);
+			_begin_operation(nullptr, request_id, 600000);
+			pending_rust_done = done;
+			// A private per-bridge nonce identifies the local client. Unlike a
+			// confirmation flag, the nonce grants nothing until approved in the UI.
+			const Variant metadata = params.get("_meta", Variant());
+			const Variant nonce = metadata.get_type() == Variant::DICTIONARY ? Dictionary(metadata).get("rustClient", Variant()) : Variant();
+			const String token = nonce.get_type() == Variant::STRING ? String(nonce) : String();
+			const String error = rust->request(args, done, token.length() == 64 && token.is_valid_hex_number(false) ? token : String());
+			if (!error.is_empty()) {
+				_finish_rust_operation({}, error, connection_generation);
+			}
 			return {};
 		}
 		const Variant meta = params.get("_meta", Variant());
@@ -1344,20 +1401,38 @@ void MCPService::_begin_operation(Node *p_operation, const Variant &p_id, uint64
 	pending_operation = p_operation;
 	pending_request_id = p_id;
 	pending_deadline = Time::get_singleton()->get_ticks_msec() + p_timeout_ms;
-	add_child(p_operation);
-}
-
-void MCPService::_cancel_operation() {
-	if (pending_operation) {
-		pending_operation->queue_free();
-		pending_operation = nullptr;
-		pending_request_id = Variant();
-		pending_review = Dictionary();
+	if (p_operation) {
+		add_child(p_operation);
 	}
 }
 
+void MCPService::_cancel_operation() {
+	pending_deadline = 0;
+	pending_request_id = Variant();
+	if (pending_operation) {
+		pending_operation->queue_free();
+		pending_operation = nullptr;
+		pending_review = Dictionary();
+	}
+	if (!pending_rust_done.is_null()) {
+		const Callable done = pending_rust_done;
+		pending_rust_done = Callable();
+		if (RustEditorPlugin *rust = RustEditorPlugin::get_singleton()) {
+			rust->cancel(done);
+		}
+	}
+}
+
+void MCPService::_finish_rust_operation(const Dictionary &p_result, const String &p_error, uint64_t p_connection) {
+	if (p_connection != connection_generation || pending_rust_done.is_null()) {
+		return;
+	}
+	pending_rust_done = Callable();
+	_finish_operation(p_result, p_error);
+}
+
 void MCPService::_finish_operation(const Dictionary &p_result, const String &p_error) {
-	if (!pending_operation) {
+	if (!pending_deadline) {
 		return;
 	}
 	const Variant id = pending_request_id;
@@ -1479,7 +1554,7 @@ void MCPService::_notification(int p_what) {
 		_flush_response();
 		return;
 	}
-	if (pending_operation) {
+	if (pending_deadline) {
 		if (Time::get_singleton()->get_ticks_msec() >= pending_deadline) {
 			_finish_operation({}, "Editor operation timed out.");
 		}

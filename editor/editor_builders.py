@@ -6,6 +6,12 @@ import os.path
 import methods
 
 
+def make_rust_cargo(target, source, env):
+    # Never run a project-supplied build helper with the editor's privileges.
+    with open(str(source[0]), encoding="utf-8") as helper, methods.generated_wrapper(str(target[0])) as file:
+        file.write(f"inline constexpr char rust_cargo_source[] = {json.dumps(helper.read())};\n")
+
+
 def make_mcp_tools(target, source, env):
     # Use the same tool contracts for native HTTP and offline stdio discovery.
     with open(str(source[0]), encoding="utf-8") as catalog:

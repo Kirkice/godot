@@ -122,6 +122,7 @@
 #include "editor/plugins/editor_plugin_list.h"
 #include "editor/plugins/editor_resource_conversion_plugin.h"
 #include "editor/plugins/plugin_config_dialog.h"
+#include "editor/plugins/rust_editor_plugin.h"
 #ifdef MCP_BRIDGE_ENABLED
 #include "editor/plugins/mcp/mcp_editor_plugin.h"
 #endif
@@ -9640,6 +9641,9 @@ EditorNode::EditorNode() {
 	add_editor_plugin(VersionControlEditorPlugin::get_singleton());
 
 	add_editor_plugin(memnew(AudioBusesEditorPlugin(audio_bus_editor)));
+#if defined(MACOS_ENABLED) || defined(LINUXBSD_ENABLED) || defined(WINDOWS_ENABLED)
+	add_editor_plugin(memnew(RustEditorPlugin));
+#endif
 #ifdef MCP_BRIDGE_ENABLED
 	add_editor_plugin(memnew(MCPBridgeEditorPlugin));
 #endif

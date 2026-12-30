@@ -38,8 +38,9 @@ class MCPService : public Node {
 	Array public_tools;
 	HashMap<String, bool> tool_requires_confirmation;
 
-	// One outstanding HTTP request owns the dialog or frame capture.
+	// One outstanding HTTP request owns a child node or a Rust plugin callback.
 	Node *pending_operation = nullptr;
+	Callable pending_rust_done;
 	Variant pending_request_id;
 	uint64_t pending_deadline = 0;
 	Dictionary pending_review;
@@ -99,6 +100,7 @@ class MCPService : public Node {
 	Dictionary _execute(const Variant &p_id, const String &p_code, bool p_session);
 	void _begin_operation(Node *p_operation, const Variant &p_id, uint64_t p_timeout_ms);
 	void _finish_operation(const Dictionary &p_result, const String &p_error);
+	void _finish_rust_operation(const Dictionary &p_result, const String &p_error, uint64_t p_connection);
 	void _cancel_operation();
 	void _respond(const Dictionary &p_response, const String &p_method);
 	void _flush_response();

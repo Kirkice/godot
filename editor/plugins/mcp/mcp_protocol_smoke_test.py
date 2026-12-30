@@ -29,7 +29,7 @@ def main():
     snapshot = json.loads(Path(__file__).with_name("tools.json").read_text(encoding="utf-8"))
     assert catalog == snapshot, "Rebuild the editor after updating tools.json"
     tools = {tool["name"] for tool in catalog}
-    assert {"godot.scene.inspect", "godot.scene.mutate", "godot.visual.capture"} <= tools
+    assert {"godot.scene.inspect", "godot.scene.mutate", "godot.visual.capture", "godot.rust"} <= tools
 
     def call(name, **arguments):
         return rpc("tools/call", name=name, arguments=arguments)
@@ -56,6 +56,25 @@ def main():
     assert call("godot.debug", level="bogus")["error"]["code"] == -32602
     assert isinstance(call("godot.undo")["result"]["structuredContent"]["can_undo"], bool)
     assert "error" not in call("godot.build", action="status")
+    for action in ("status", "inspect"):
+        result = call("godot.rust", action=action)["result"]
+        rust = result["structuredContent"]
+        assert json.loads(result["content"][0]["text"]) == rust
+        assert isinstance(rust["exists"], bool) and isinstance(rust["loaded"], bool)
+        assert isinstance(rust["classes"], list)
+    for invalid in (
+        {},
+        {"action": None},
+        {"action": "cargo"},
+        {"action": "add_node"},
+        {"action": "inspect", "class_name": 123},
+        {"action": "inspect", "class_name": "../Player"},
+        {"action": "status", "class_name": "Player"},
+        {"action": "status", "approved": True},
+        {"action": "status", "args": ["--manifest-path", "Cargo.toml"]},
+    ):
+        error = call("godot.rust", **invalid)["error"]
+        assert error["code"] == -32602, error
     assert rpc("tools/call", name="godot.unknown")["error"]["code"] == -32601
     assert rpc("godot.transaction.begin", label="smoke")["result"]["transactionId"]
     try:

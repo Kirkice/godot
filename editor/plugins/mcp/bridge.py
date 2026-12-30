@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 import sys
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
@@ -40,6 +41,7 @@ TOOLS = catalog()
 NAMES = {tool["name"] for tool in TOOLS}
 # Never expose the editor-issued credential in tool arguments, logs or results.
 SESSIONS = {}
+RUST_CLIENTS = {}
 SESSION_TOOLS = {"godot.execute", "godot.run", "godot.input", "godot.undo"}
 
 
@@ -51,6 +53,11 @@ def invoke(endpoint, name, arguments, target=None, timeout=15):
     if target is not None:
         params["target_project"] = target
         params["interactive"] = True
+        if name == "godot.rust":
+            identity = (endpoint, target)
+            if identity not in RUST_CLIENTS:
+                RUST_CLIENTS[identity] = secrets.token_hex(32)
+            params["_meta"] = {"rustClient": RUST_CLIENTS[identity]}
         if name in SESSION_TOOLS and (endpoint, target) in SESSIONS:
             params["_meta"] = {"godotSession": SESSIONS[endpoint, target]}
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}).encode()
@@ -107,8 +114,13 @@ def call(name, arguments):
     project = projects[0]
     try:
         # Never replay a write after a disconnect: the editor might already have applied it.
-        # Leave time for local review and, for exports, the build itself.
-        timeout = 260 if name in {"godot.test", "godot.build"} else 90 if name in SESSION_TOOLS else 15
+        # Leave time for local review, the editor's operation deadline and the response.
+        if name == "godot.rust":
+            timeout = 620
+        elif name in {"godot.test", "godot.build"}:
+            timeout = 260
+        else:
+            timeout = 90 if name in SESSION_TOOLS else 15
         response = invoke(project["endpoint"], name, arguments, project["project_root"], timeout=timeout)
     except (OSError, HTTPException, ValueError) as exc:
         return tool_result({"message": f"Editor connection failed: {exc}. Check the project before retrying."}, True)

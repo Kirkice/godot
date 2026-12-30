@@ -32,6 +32,8 @@ godot-mcp-3d-scene.md
 - `godot.scene.inspect`：省略 `scene_path` 或指向当前场景时读取未保存状态。用 `node_path` 定位和 `recursive: true` 展开；检查全局变换、包围盒、网格、材质、灯光、相机、碰撞、脚本和依赖。
 - `godot.undo`：先用 `action: "status"` 确认当前操作名，再用 `undo` 或 `redo` 操作一条 Godot 原生记录，可能包含用户自己的操作。脚本需要通过 `EditorInterface.get_editor_undo_redo()` 创建并提交带逆操作的动作，直接写文件或赋值不在此历史中。
 - `godot.test`：`action: "project_scan"` 验证磁盘上的项目脚本和场景，不代替运行测试。`godot.build`：先 `status` 列预设，再 `check` 检查指定 `preset`，最后 `export`。例如 `{"action":"export","preset":"Desktop","pack":true,"path":"res://build/release/game.pck"}`。使用独立空目录；可执行程序导出还需要匹配的导出模板。
+- `godot.rust`：对应「项目 > 工具 > Rust」。先 `{"action":"status"}`，再用 `toolchain` 检查 Python 3.9+、Rust/Cargo 1.94+ 和 Clippy。`{"action":"create","class_name":"RustPlayer"}` 在 `res://rust/` 创建工程；`add_node` 需要新的 `class_name`。这是 GDExtension 原生节点，不是可挂载的脚本。修改 `rust/src` 后依次 `check`、`clippy`、`test`、`build`。失败时读取 `error.data.diagnostics` 的 `file`、`line`、`column` 和 `code`；成功后可用 `inspect` 查看注册类型和当前场景实例，`reload` 只加载上次构建产物。热重载仅针对编辑器，需重新运行游戏。
+- Rust 的 `status` 和 `inspect` 只读。其他操作需单独在图形编辑器审批，不复用 `godot.execute` 的授权。信任当前 Rust 客户端 15 分钟也会启用本次编辑器会话的运行前构建，可随时在 Rust 菜单撤销。Cargo 可能下载并执行依赖代码；`isolation` 描述构建隔离范围，原生动态库在编辑器及游戏中均无沙箱，重新打开项目时也可能自动加载。只批准可信项目和依赖。
 - `godot.input`：向当前调试中的游戏发 `{"events":[{"type":"key","key":"Space","pressed":true}]}`，再单独发 `pressed:false` 释放。支持 `mouse_motion`、`mouse_button`、`joy_button`、`joy_axis` 和 `action`。同批按顺序注入，不代表多帧。
 - `godot.debug`：用 `level`、`filter`、`limit` 筛选日志、警告、错误和调用栈；下次 `after` 传上次的 `next_after`。`godot.profile`：`{"frames":30}` 采样游戏 CPU、GPU 和内存，GPU 不可用不等于耗时为零。
 

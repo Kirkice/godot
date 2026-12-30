@@ -15,6 +15,22 @@
     "x-godot-risk": "high"
   },
   {
+    "name": "godot.rust",
+    "description": "Manage a godot-rust GDExtension. Read-only status lists the project and loaded classes; inspect returns properties, methods and edited scene instances. Other actions require local Rust approval in the graphical editor. Use toolchain for versions, create to scaffold res://rust/Cargo.toml and src/lib.rs, add_node for a Node3D module, check/clippy/test for diagnostics, build to compile and deploy/reload, reload for the last artifact. Cargo executes scripts; see isolation in results. Native extensions are unsandboxed. No custom paths, commands or flags.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "action": {"type": "string", "enum": ["status", "inspect", "toolchain", "create", "add_node", "check", "clippy", "test", "build", "reload"]},
+        "class_name": {"type": "string", "pattern": "^[A-Z][A-Za-z0-9_]{0,63}$", "description": "Required for add_node, optional for create (default RustPlayer) and inspect (exact class filter). Not allowed for other actions. Self is reserved."}
+      }
+    },
+    "x-godot-permission": "editor-code",
+    "x-godot-requires-confirmation": true,
+    "x-godot-risk": "high"
+  },
+  {
     "name": "godot.look",
     "description": "Return a fresh PNG as MCP image content. Choose the editor window, 2d or 3d editor viewport, a Camera3D in the open scene, or a running embedded game.",
     "inputSchema": {
