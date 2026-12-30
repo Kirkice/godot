@@ -3,11 +3,13 @@
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/object/callable_mp.h"
+#include "core/templates/local_vector.h"
 #include "editor/docks/editor_dock.h"
 #include "editor/editor_interface.h"
 #include "editor/themes/editor_scale.h"
 #include "protocol/gcrs.h"
 #include "scene/3d/camera_3d.h"
+#include "scene/3d/skeleton_3d.h"
 #include "scene/animation/animation_player.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/button.h"
@@ -83,15 +85,18 @@ String write_frame(const String &p_path, const Ref<Image> &p_image) {
 	return String();
 }
 
-void isolate_scene(Node *p_node) {
+void isolate_scene(Node *p_node, LocalVector<Skeleton3D *> &r_skeletons) {
 	p_node->set_process_mode(Node::PROCESS_MODE_DISABLED);
+	if (Skeleton3D *skeleton = Object::cast_to<Skeleton3D>(p_node)) {
+		r_skeletons.push_back(skeleton);
+	}
 	for (int i = p_node->get_child_count() - 1; i >= 0; i--) {
 		Node *child = p_node->get_child(i);
 		if (Object::cast_to<Viewport>(child)) {
 			// In particular, never open a copied Window in the editor.
 			memdelete(child);
 		} else {
-			isolate_scene(child);
+			isolate_scene(child, r_skeletons);
 		}
 	}
 }
@@ -140,6 +145,7 @@ struct CyclesEditorPlugin::AnimationJob {
 	Node *scene = nullptr;
 	Camera3D *camera = nullptr;
 	AnimationPlayer *player = nullptr;
+	LocalVector<Skeleton3D *> skeletons;
 	gcrs::RenderSettings settings;
 	uint32_t device = 0;
 	uint32_t samples = 0;
@@ -186,7 +192,7 @@ struct CyclesEditorPlugin::AnimationJob {
 		if (!scene) {
 			return TTR("Could not duplicate the edited scene.");
 		}
-		isolate_scene(scene);
+		isolate_scene(scene, skeletons);
 		viewport = memnew(SubViewport);
 		viewport->set_update_mode(SubViewport::UPDATE_DISABLED);
 		viewport->set_disable_input(true);
@@ -238,6 +244,11 @@ struct CyclesEditorPlugin::AnimationJob {
 		const Ref<Image> prior = p_client->get_frame();
 		previous_frame = prior.is_valid() ? prior->get_instance_id() : ObjectID();
 		player->seek(current / fps, true, true);
+		// Scene export reads skin transforms from RenderingServer before the deferred skeleton update.
+		for (Skeleton3D *skeleton : skeletons) {
+			skeleton->force_update_deferred();
+			skeleton->notification(Skeleton3D::NOTIFICATION_UPDATE_SKELETON);
+		}
 		p_client->render_scene(device, samples, scene, camera, settings);
 	}
 };

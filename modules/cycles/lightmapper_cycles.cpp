@@ -175,8 +175,6 @@ Lightmapper::BakeError LightmapperCycles::bake(BakeQuality p_quality, bool p_use
 	const auto step = [&](float p_progress, const String &p_message) {
 		return p_step && p_step(p_progress, p_message, p_userdata, false);
 	};
-	CyclesClient client;
-	client.start(EditorSettings::get_singleton()->get(SERVER_PATH_SETTING));
 	gcrs::SceneData scene;
 	scene.settings.width = atlas.size.x;
 	scene.settings.height = atlas.size.y;
@@ -206,6 +204,9 @@ Lightmapper::BakeError LightmapperCycles::bake(BakeQuality p_quality, bool p_use
 		ERR_FAIL_COND_V_MSG(remaining < 0, BAKE_ERROR_TEXTURE_EXCEEDS_DEVICE_LIMIT, "Cycles bake exceeds 256 MiB. Reduce mesh complexity or texture resolution.");
 	}
 	OS *os = OS::get_singleton();
+	// Start only when we can poll the handshake; scene conversion can exceed its timeout.
+	CyclesClient client;
+	client.start(EditorSettings::get_singleton()->get(SERVER_PATH_SETTING));
 	while (client.get_state() == CyclesClient::STARTING) {
 		if (step(0.1f, RTR("Starting Cycles"))) {
 			return BAKE_ERROR_USER_ABORTED;
