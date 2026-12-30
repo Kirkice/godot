@@ -1,5 +1,6 @@
 """Functions used to generate source files during build time"""
 
+import base64
 import json
 import os.path
 
@@ -7,9 +8,16 @@ import methods
 
 
 def make_rust_cargo(target, source, env):
-    # Never run a project-supplied build helper with the editor's privileges.
-    with open(str(source[0]), encoding="utf-8") as helper, methods.generated_wrapper(str(target[0])) as file:
-        file.write(f"inline constexpr char rust_cargo_source[] = {json.dumps(helper.read())};\n")
+    # Keep the trusted helper in the editor and stdin free for disconnect detection.
+    # Windows wraps -c arguments without escaping embedded double quotes. Compress
+    # before encoding to leave room for paths in the CreateProcess command line.
+    payload = base64.b64encode(methods.compress_buffer(methods.get_buffer(str(source[0])))).decode("ascii")
+    command = f"import base64,zlib;exec(zlib.decompress(base64.b64decode('{payload}')))"
+    # Keep each adjacent literal below MSVC's single-literal limit.
+    chunk_size = 112
+    chunks = "\n".join(json.dumps(command[i : i + chunk_size]) for i in range(0, len(command), chunk_size))
+    with methods.generated_wrapper(str(target[0])) as file:
+        file.write(f"inline constexpr char rust_cargo_source[] =\n{chunks};\n")
 
 
 def make_mcp_tools(target, source, env):

@@ -287,6 +287,9 @@ class Runner:
             elif tool == "rustc":
                 self.env["RUSTC"] = str(exe)
 
+    def resource_path(self, path):
+        return "res://" + path.relative_to(self.root).as_posix()
+
     def cargo_message(self, line):
         try:
             data = json.loads(line)
@@ -313,7 +316,7 @@ class Runner:
                 if filename:
                     path = (self.crate / filename).resolve()
                     if path.is_relative_to(self.root):
-                        filename = "res://" + path.relative_to(self.root).as_posix()
+                        filename = self.resource_path(path)
                 diagnostics.append(
                     {
                         "code": (msg.get("code") or {}).get("code", "")[:100],
@@ -362,7 +365,7 @@ class Runner:
         if action == "build":
             if not self.artifact or not self.artifact.is_file():
                 raise CargoError("Cargo did not produce the godot_game cdylib under .godot/rust/target.")
-            self.result["artifact"] = str(self.artifact)
+            self.result["artifact"] = self.resource_path(self.artifact)
 
 
 def main():
