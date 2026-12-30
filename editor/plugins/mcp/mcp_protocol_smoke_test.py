@@ -2,8 +2,10 @@
 
 import argparse
 import json
+import os
 from http.client import HTTPConnection
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 def main():
@@ -85,6 +87,174 @@ def main():
         assert rpc("godot.confirmation.reject", confirmationId=confirmation)["result"]["outcome"] == "rejected"
     finally:
         assert rpc("godot.transaction.rollback")["result"]["outcome"] == "rolled_back"
+
+    def approved(name, **arguments):
+        error = call(name, **arguments)["error"]
+        assert error["code"] == -32020, error
+        confirmation_id = error["data"]["confirmationId"]
+        assert rpc("godot.confirmation.approve", confirmationId=confirmation_id)["result"]["outcome"] == "approved"
+        return call(name, **arguments)
+
+    project = Path(call("godot.project.inspect")["result"]["structuredContent"]["project_root"])
+    with TemporaryDirectory(dir=project, prefix="mcp_smoke_") as tmp:
+        folder = Path(tmp)
+        base = f"res://{folder.name}/"
+        script = folder / "actor.gd"
+        script.write_bytes(b"extends Node3D\n")
+        before_script = script.read_bytes()
+        target = folder / "test.tscn"
+        target.write_bytes(b'[gd_scene format=3]\n\n[node name="Root" type="Node3D"]\n')
+        before_scene = target.read_bytes()
+        script_args = {"script_path": base + script.name}
+        scene_args = {"scene_path": base + target.name}
+        transform = {
+            "action": "set_transform",
+            "node_path": ".",
+            "position": [1, 2, 3],
+            "rotation_degrees": [0, 0, 0],
+            "scale": [1, 1, 1],
+        }
+        assert rpc("godot.transaction.begin")["result"]["transactionId"]
+        try:
+            assert approved("godot.script.edit", action="create", content="extends Node\n", **script_args)["error"]["code"] == -32041
+            for invalid in ({"action": "update"}, {"action": "other", "content": "oops"}, {"action": "update", "content": 42}):
+                assert approved("godot.script.edit", **script_args, **invalid)["error"]["code"] == -32602
+            assert script.read_bytes() == before_script
+            assert approved("godot.script.edit", action="update", content="extends Node3D\nvar speed = 5\n", **script_args)["result"]
+            assert script.read_bytes() != before_script
+            invalid_batch = [transform, {"action": "remove_node", "node_path": "Missing"}]
+            assert approved("godot.scene.mutate", operations=invalid_batch, **scene_args)["error"]["code"] == -32034
+            assert target.read_bytes() == before_scene
+            assert approved("godot.scene.mutate", operations=[transform], **scene_args)["result"]
+            assert call("godot.scene.inspect", **scene_args)["result"]["structuredContent"]["global_position"] == [1, 2, 3]
+            assert approved("godot.script.edit", action="attach", **script_args, **scene_args)["result"]
+            assert b"actor.gd" in target.read_bytes()
+            attached = target.read_bytes()
+            for filename, source in (
+                ("camera.gd", "@tool\nextends Camera3D\n"),
+                ("abstract.gd", "@abstract\nextends Node3D\n"),
+            ):
+                (folder / filename).write_text(source, encoding="utf-8")
+                response = approved("godot.script.edit", action="attach", script_path=base + filename, **scene_args)
+                assert response["error"]["code"] == -32602, response
+                assert target.read_bytes() == attached
+            edits = [
+                {"action": "add_node", "node_name": "Group", "node_type": "Node3D"},
+                {"action": "add_3d_node", "node_name": "Cube", "node_type": "MeshInstance3D"},
+                {"action": "set_mesh", "node_path": "Cube", "mesh_type": "BoxMesh"},
+                {"action": "set_material", "node_path": "Cube", "color": [1, 0, 0]},
+                {"action": "set_property", "node_path": "Cube", "property": "visible", "value": False},
+                {"action": "rename_node", "node_path": "Cube", "new_name": "Box"},
+                {"action": "reparent_node", "node_path": "Box", "new_parent_path": "Group"},
+            ]
+            assert approved("godot.scene.mutate", operations=edits, **scene_args)["result"]
+            box = call("godot.scene.inspect", node_path="Group/Box", **scene_args)["result"]["structuredContent"]
+            assert box["mesh"]["triangle_count"] == 12
+            assert approved("godot.scene.remove_node", node_path="Group/Box", **scene_args)["result"]
+            assert "error" in call("godot.scene.inspect", node_path="Group/Box", **scene_args)
+            assert approved("godot.resource.mutate", resource_path=base + "material.tres")["result"]
+            assert approved("godot.scene.create", scene_path=base + "new.tscn")["result"]
+            assert approved("godot.script.edit", action="create", script_path=base + "new.gd", content="extends Node\n")["result"]
+            created = [folder / name for name in ("material.tres", "new.tscn", "new.gd")]
+            assert all(file.is_file() for file in created)
+
+            # A failed create must not arrange to delete somebody else's later file.
+            late = folder / "missing" / "later.gd"
+            response = approved(
+                "godot.script.edit", action="create", script_path=base + "missing/later.gd", content="extends Node\n"
+            )
+            assert response["error"]["code"] == -32042, response
+            assert call("godot.project.inspect")["result"]["structuredContent"]["transaction_created_files"] == 3
+            late.parent.mkdir()
+            late.write_bytes(before_script)
+
+            # A saved edit is no longer dirty. Neither a subsequent write nor a
+            # rollback may overwrite it or partially restore any other file.
+            saved = target.read_bytes()
+            external = saved + b"\n; saved outside the transaction\n"
+            target.write_bytes(external)
+            assert approved("godot.scene.mutate", operations=[transform], **scene_args)["error"]["code"] == -32040
+            assert rpc("godot.transaction.rollback")["error"]["code"] == -32040
+            assert target.read_bytes() == external and all(file.exists() for file in created)
+            target.write_bytes(saved)
+            new_script = created[-1]
+            written = new_script.read_bytes()
+            new_script.write_bytes(before_script)
+            assert rpc("godot.transaction.rollback")["error"]["code"] == -32040
+            assert new_script.read_bytes() == before_script
+            new_script.write_bytes(written)
+        finally:
+            assert rpc("godot.transaction.rollback")["result"]["outcome"] == "rolled_back"
+        assert target.read_bytes() == before_scene and script.read_bytes() == before_script
+        assert not any(file.exists() for file in created)
+        assert late.read_bytes() == before_script
+
+        # Non-editable instance descendants are skipped by PackedScene::pack,
+        # including any local subtree reparented beneath one.
+        (folder / "part.tscn").write_bytes(before_scene + b'\n[node name="Hand" type="Node3D" parent="."]\n')
+        header = f'[gd_scene format=3]\n\n[ext_resource type="PackedScene" path="{base}part.tscn" id="1"]\n\n'
+        outer = folder / "outer.tscn"
+        outer.write_text(
+            header
+            + '[node name="Root" type="Node3D"]\n\n[node name="Character" parent="." instance=ExtResource("1")]\n'
+            + '\n[node name="Weapon" type="Node3D" parent="."]\n',
+            encoding="utf-8",
+        )
+        original = outer.read_bytes()
+        hand = "Character/Hand"
+        for operation in (
+            {"action": "reparent_node", "node_path": "Weapon", "new_parent_path": hand},
+            {"action": "add_node", "parent_path": hand, "node_name": "New"},
+            {"action": "remove_node", "node_path": hand},
+            {**transform, "node_path": hand},
+        ):
+            response = approved("godot.scene.mutate", scene_path=base + outer.name, operations=[operation])
+            assert response["error"]["code"] == -32034, response
+            assert outer.read_bytes() == original
+        inherited = folder / "inherited.tscn"
+        inherited.write_text(header + '[node name="Root" instance=ExtResource("1")]\n', encoding="utf-8")
+        original = inherited.read_bytes()
+        response = approved("godot.scene.remove_node", scene_path=base + inherited.name, node_path="Hand")
+        assert response["error"]["code"] == -32034 and inherited.read_bytes() == original
+
+        alias = folder / "Test.tscn"
+        insensitive = alias.exists()
+        if not insensitive:
+            alias.write_bytes(before_scene)
+        assert rpc("godot.transaction.begin")["result"]["transactionId"]
+        try:
+            add = {"action": "add_node", "scene_path": base + target.name, "node_name": "First"}
+            second = {"action": "add_node", "scene_path": base + alias.name, "node_name": "Second"}
+            assert approved("godot.scene.mutate", operations=[add, second])["result"]
+            assert b"First" in target.read_bytes() and b"Second" in alias.read_bytes()
+            assert (b"Second" in target.read_bytes()) == insensitive
+            assert approved("godot.scene.mutate", operations=[transform], scene_path=base + alias.name)["result"]
+
+            # Fail on the second save, after a successful write to a file
+            # already tracked by this transaction. Root can bypass chmod.
+            blocked = folder / "blocked"
+            blocked.mkdir()
+            other = blocked / "other.tscn"
+            other.write_bytes(before_scene)
+            before_batch = target.read_bytes()
+            try:
+                other.chmod(0o444)
+                blocked.chmod(0o555)
+                if not os.access(blocked, os.W_OK) and not os.access(other, os.W_OK):
+                    batch = [
+                        {**add, "node_name": "Partial"},
+                        {**transform, "scene_path": base + "blocked/other.tscn"},
+                    ]
+                    response = approved("godot.scene.mutate", operations=batch)
+                    assert response["error"]["code"] == -32030, response
+                    assert target.read_bytes() == before_batch and other.read_bytes() == before_scene
+            finally:
+                blocked.chmod(0o755)
+                other.chmod(0o644)
+        finally:
+            assert rpc("godot.transaction.rollback")["result"]["outcome"] == "rolled_back"
+        assert target.read_bytes() == alias.read_bytes() == before_scene
+
     print("MCP protocol smoke test passed")
 
 

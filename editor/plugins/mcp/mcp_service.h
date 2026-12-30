@@ -51,10 +51,23 @@ class MCPService : public Node {
 	CharString response_bytes;
 	int response_offset = 0;
 
+	struct FileWrite {
+		String path;
+		Ref<Resource> resource;
+		String text; // Script source or application/run/main_scene for non-resource writes.
+	};
+
 	struct TransactionFile {
 		String path;
 		PackedByteArray backup_data;
 		bool existed = false;
+		String written_hash;
+		String main_scene;
+		String written_main_scene;
+
+		bool snapshot(const String &p_path);
+		bool matches_write() const;
+		bool restore() const;
 	};
 
 	struct AuditEntry {
@@ -75,15 +88,14 @@ class MCPService : public Node {
 	int request_count = 0;
 	String transaction_id;
 	String transaction_label;
+	bool case_sensitive_paths = true;
 	bool require_confirmation = true;
 	uint64_t connection_generation = 0;
-	uint64_t transaction_connection_generation = 0;
 	String pending_confirmation_id;
 	String pending_confirmation_tool;
 	uint64_t pending_confirmation_started_msec = 0;
 	String approved_confirmation_tool;
-	Vector<String> transaction_created_files;
-	Vector<TransactionFile> transaction_files;
+	HashMap<String, TransactionFile> transaction_files;
 	String pending_camera_capture_path;
 	String pending_camera_capture_camera_path;
 	String pending_camera_capture_scene_path;
@@ -104,8 +116,13 @@ class MCPService : public Node {
 	void _cancel_operation();
 	void _respond(const Dictionary &p_response, const String &p_method);
 	void _flush_response();
-	void _track_transaction_file(const String &p_path);
-	void _refresh_scene_after_mutation(const String &p_scene_path);
+	String _path_key(const String &p_path) const;
+	String _project_file_path(const String &p_path) const;
+	Dictionary _write_files(const Variant &p_id, const Vector<FileWrite> &p_writes);
+	String _scene_write_error(const String &p_scene_path) const;
+	void _refresh_files(const Vector<String> &p_paths);
+	Dictionary _mutate_scene(const Variant &p_id, const String &p_name, const Dictionary &p_args);
+	Dictionary _apply_scene_operation(const Variant &p_id, Node *p_root, const String &p_action, const Dictionary &p_args) const;
 	bool _is_project_path(const String &p_path) const;
 	Dictionary _tool_response(const Variant &p_id, const Dictionary &p_result) const;
 	void _clear_client();

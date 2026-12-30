@@ -30,9 +30,12 @@
 
 #include "mcp_scene.h"
 
+#include "mcp_service.h"
+
 #include "core/io/file_access.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_uid.h"
+#include "core/object/class_db.h"
 #include "core/object/script_language.h"
 #include "editor/editor_interface.h"
 #include "scene/2d/camera_2d.h"
@@ -42,6 +45,7 @@
 #include "scene/3d/light_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/gui/control.h"
+#include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/material.h"
 #include "scene/resources/packed_scene.h"
 #include "scene/resources/texture.h"
@@ -61,6 +65,29 @@
 #endif
 
 namespace {
+
+// SceneState::_parse_node skips whole branches owned by non-editable
+// instances. Check ancestors too, even for a locally owned destination.
+bool can_store_node(Node *p_root, Node *p_node) {
+	for (Node *node = p_node; node; node = node->get_parent()) {
+		if (node == p_root) {
+			return true;
+		}
+		Node *owner = node->get_owner();
+		if (owner != p_root && !p_root->is_editable_instance(owner)) {
+			return false;
+		}
+	}
+	return false;
+}
+
+bool can_change_structure(Node *p_root, Node *p_node) {
+	if (p_node->get_owner() != p_root) {
+		return false;
+	}
+	const Ref<SceneState> inherited = p_root->get_scene_inherited_state();
+	return inherited.is_null() || inherited->find_node_by_path(p_root->get_path_to(p_node)) < 0;
+}
 
 Array coordinates(const Vector2 &p_value) {
 	return { p_value.x, p_value.y };
@@ -432,6 +459,260 @@ Dictionary mcp_inspect_scene(const Dictionary &p_arguments, String &r_error) {
 	}
 	if (!live) {
 		memdelete(root);
+	}
+	return result;
+}
+
+Dictionary MCPService::_mutate_scene(const Variant &p_id, const String &p_name, const Dictionary &p_args) {
+	const bool batch = p_name == "godot.scene.mutate";
+	const bool create = p_name == "godot.scene.create";
+	const Array operations = batch ? Array(p_args.get("operations", Array())) : Array{ p_args };
+	if (operations.is_empty()) {
+		return _make_error(p_id, -32602, "At least one scene operation is required.");
+	}
+
+	// Work on detached instances. A failed operation must not write an earlier
+	// operation in the batch or leave an edited tab half reloaded.
+	struct SceneEdits {
+		struct Scene {
+			String path;
+			Node *root;
+		};
+		HashMap<String, Scene> roots;
+
+		~SceneEdits() {
+			for (const KeyValue<String, Scene> &entry : roots) {
+				memdelete(entry.value.root);
+			}
+		}
+	} edits;
+
+	Array results;
+	for (const Variant &op : operations) {
+		if (op.get_type() != Variant::DICTIONARY) {
+			return _make_error(p_id, -32602, "Expected a scene operation object.");
+		}
+		const Dictionary args = op;
+		const String requested = p_args.get("scene_path", args.get("scene_path", ""));
+		if (!_is_project_path(requested) || requested.get_extension() != "tscn") {
+			return _make_error(p_id, -32602, "Expected a project .tscn scene path.");
+		}
+		const String action = batch ? String(args.get("action", "")) : p_name.get_slice(".", 2);
+		if (batch && (action == "create" || action == "attach")) {
+			return _make_error(p_id, -32602, "Unsupported scene operation.");
+		}
+
+		const String key = _path_key(requested);
+		const SceneEdits::Scene *existing = edits.roots.getptr(key);
+		const String path = existing ? existing->path : _project_file_path(requested);
+		Node *root = existing ? existing->root : nullptr;
+		if (!root) {
+			const String error = _scene_write_error(path);
+			if (!error.is_empty()) {
+				return _make_error(p_id, -32040, error);
+			}
+			if (create) {
+				const String type = args.get("root_type", "Node");
+				if (type != "Node" && type != "Node2D" && type != "Node3D" && type != "Control") {
+					return _make_error(p_id, -32602, "Invalid scene root type.");
+				}
+				if (FileAccess::exists(path) && !bool(args.get("allow_overwrite", false))) {
+					return _make_error(p_id, -32036, "Scene already exists; set allow_overwrite=true after confirmation.");
+				}
+				root = Object::cast_to<Node>(ClassDB::instantiate(type));
+				if (!root) {
+					return _make_error(p_id, -32602, "Scene root could not be instantiated.");
+				}
+				root->set_name("MCPRoot");
+			} else {
+				const Ref<PackedScene> packed = ResourceLoader::load(path, "PackedScene", ResourceLoader::CACHE_MODE_IGNORE);
+				if (packed.is_valid() && packed->can_instantiate()) {
+					root = packed->instantiate(PackedScene::GEN_EDIT_STATE_MAIN);
+				}
+				if (!root) {
+					return _make_error(p_id, -32033, "Scene could not be loaded.");
+				}
+				root->set_scene_instance_state(Ref<SceneState>());
+			}
+			edits.roots.insert(key, { path, root });
+		}
+		Dictionary result;
+		if (create) {
+			result["created"] = true;
+			result["root_type"] = root->get_class();
+			result["transaction_active"] = !transaction_id.is_empty();
+		} else {
+			result = _apply_scene_operation(p_id, root, action, args);
+			if (result.has("error")) {
+				return result;
+			}
+		}
+		result["scene_path"] = path;
+		results.push_back(result);
+	}
+
+	Vector<FileWrite> writes;
+	for (const KeyValue<String, SceneEdits::Scene> &entry : edits.roots) {
+		Ref<PackedScene> packed;
+		packed.instantiate();
+		if (packed->pack(entry.value.root) != OK) {
+			return _make_error(p_id, -32030, "Scene could not be packed: " + entry.value.path);
+		}
+		writes.push_back({ entry.value.path, packed, {} });
+	}
+	const Dictionary error = _write_files(p_id, writes);
+	if (!error.is_empty()) {
+		return error;
+	}
+	for (const FileWrite &write : writes) {
+		_append_audit(p_name, create ? "created" : "updated", write.path);
+	}
+	if (!batch) {
+		return _tool_response(p_id, results[0]);
+	}
+	return _tool_response(p_id, { { "updated", true }, { "operation_count", results.size() }, { "results", results } });
+}
+
+Dictionary MCPService::_apply_scene_operation(const Variant &p_id, Node *p_root, const String &p_action, const Dictionary &p_args) const {
+	if (p_action == "add_node" || p_action == "add_3d_node") {
+		const bool spatial = p_action == "add_3d_node";
+		const String type = p_args.get("node_type", spatial ? "Node3D" : "Node");
+		const String name = p_args.get("node_name", spatial ? "MCPNode3D" : "MCPNode");
+		const bool approved = spatial ? (type == "Node3D" || type == "MeshInstance3D" || type == "Camera3D" || type == "DirectionalLight3D" || type == "OmniLight3D" || type == "SpotLight3D") :
+										(type == "Node" || type == "Node2D" || type == "Node3D" || type == "Control");
+		if (!approved || name.is_empty()) {
+			return _make_error(p_id, -32602, "Invalid node type or name.");
+		}
+		const String parent_path = p_args.get("parent_path", ".");
+		Node *parent = p_root->get_node_or_null(NodePath(parent_path));
+		if (!can_store_node(p_root, parent)) {
+			return _make_error(p_id, -32034, "Scene parent is missing or not editable.");
+		}
+		Node *node = Object::cast_to<Node>(ClassDB::instantiate(type));
+		if (!node) {
+			return _make_error(p_id, -32602, "Node type could not be instantiated.");
+		}
+		node->set_name(name);
+		parent->add_child(node);
+		node->set_owner(p_root);
+		return { { "updated", true }, { "node_type", type }, { "node_name", node->get_name() }, { "parent_path", parent_path } };
+	}
+
+	const String path = p_args.get("node_path", p_action == "attach" ? "." : "");
+	if (path.is_empty()) {
+		return _make_error(p_id, -32602, "Expected a scene operation and node_path.");
+	}
+	Node *node = p_root->get_node_or_null(NodePath(path));
+	const bool structural = p_action == "remove_node" || p_action == "rename_node" || p_action == "reparent_node";
+	if (!can_store_node(p_root, node) || (structural && !can_change_structure(p_root, node))) {
+		return _make_error(p_id, -32034, "Node is missing or this operation cannot be saved in the current scene.");
+	}
+	Dictionary result{ { "updated", true }, { "node_path", path } };
+	if (p_action == "attach") {
+		const String script_path = p_args.get("script_path", "");
+		if (!_is_project_path(script_path) || script_path.get_extension() != "gd") {
+			return _make_error(p_id, -32602, "Expected a project GDScript path.");
+		}
+		const Ref<Script> script = ResourceLoader::load(_project_file_path(script_path), "Script", ResourceLoader::CACHE_MODE_IGNORE);
+		if (script.is_null() || !script->is_script_valid()) {
+			return _make_error(p_id, -32043, "Script could not be loaded or compiled.");
+		}
+		if (script->is_abstract() || !node->is_class(script->get_instance_base_type())) {
+			return _make_error(p_id, -32602, "Expected a non-abstract script compatible with " + node->get_class() + ".");
+		}
+		node->set_script(script);
+		if (node->get_script() != script) {
+			return _make_error(p_id, -32043, "Script could not be attached.");
+		}
+		result["script_path"] = script_path;
+		result["attached"] = true;
+	} else if (p_action == "remove_node") {
+		result["removed_name"] = node->get_name();
+		node->get_parent()->remove_child(node);
+		memdelete(node);
+	} else if (p_action == "rename_node") {
+		const String name = p_args.get("new_name", "");
+		if (name.is_empty() || name.contains("/")) {
+			return _make_error(p_id, -32602, "Invalid node name.");
+		}
+		result["old_name"] = node->get_name();
+		node->set_name(name);
+		result["new_name"] = node->get_name();
+	} else if (p_action == "reparent_node") {
+		const String new_parent_path = p_args.get("new_parent_path", ".");
+		Node *parent = p_root->get_node_or_null(NodePath(new_parent_path));
+		if (!can_store_node(p_root, parent) || parent == node || node->is_ancestor_of(parent)) {
+			return _make_error(p_id, -32034, "Invalid new parent path.");
+		}
+		// Detached nodes retain their owner when removed from their parent.
+		node->set_owner(nullptr);
+		node->reparent(parent, false);
+		node->set_owner(p_root);
+		result["old_path"] = path;
+		result["new_parent_path"] = new_parent_path;
+	} else if (p_action == "set_transform") {
+		const Array position = p_args.get("position", Array());
+		const Array rotation = p_args.get("rotation_degrees", Array());
+		const Array scale = p_args.get("scale", Array());
+		if (position.size() != 3 || rotation.size() != 3 || scale.size() != 3) {
+			return _make_error(p_id, -32602, "Transform requires 3-component position, rotation_degrees and scale.");
+		}
+		Node3D *spatial = Object::cast_to<Node3D>(node);
+		if (!spatial) {
+			return _make_error(p_id, -32034, "Expected a 3D node.");
+		}
+		spatial->set_position(Vector3(position[0], position[1], position[2]));
+		spatial->set_rotation_degrees(Vector3(rotation[0], rotation[1], rotation[2]));
+		spatial->set_scale(Vector3(scale[0], scale[1], scale[2]));
+	} else if (p_action == "set_property") {
+		const String property = p_args.get("property", "");
+		const bool allowed = property == "visible" || property == "omni_range" || property == "spot_range" || property == "spot_angle" || property == "light_energy" || property == "light_color" || property == "shadow_enabled" || property == "current" || property == "fov" || property == "near" || property == "far";
+		if (!allowed || !p_args.has("value")) {
+			return _make_error(p_id, -32602, "Invalid property or missing value.");
+		}
+		Variant value = p_args["value"];
+		if (property == "light_color" && value.get_type() == Variant::ARRAY) {
+			const Array components = value;
+			if (components.size() < 3 || components.size() > 4) {
+				return _make_error(p_id, -32602, "light_color requires RGB or RGBA components.");
+			}
+			value = Color(components[0], components[1], components[2], components.size() == 4 ? float(components[3]) : 1.0f);
+		}
+		bool valid = false;
+		node->set(property, value, &valid);
+		if (!valid) {
+			return _make_error(p_id, -32602, "Invalid property for target node.");
+		}
+		result["property"] = property;
+	} else if (p_action == "set_mesh" || p_action == "set_material") {
+		MeshInstance3D *mesh_node = Object::cast_to<MeshInstance3D>(node);
+		if (!mesh_node) {
+			return _make_error(p_id, -32034, "Expected a MeshInstance3D node.");
+		}
+		if (p_action == "set_mesh") {
+			const String type = p_args.get("mesh_type", "BoxMesh");
+			if (type != "BoxMesh" && type != "SphereMesh" && type != "PlaneMesh") {
+				return _make_error(p_id, -32602, "Invalid mesh type.");
+			}
+			Ref<Mesh> mesh = Object::cast_to<Mesh>(ClassDB::instantiate(type));
+			mesh_node->set_mesh(mesh);
+			result["mesh_type"] = type;
+		} else {
+			const Array components = p_args.get("color", Array());
+			if (components.size() != 3 && components.size() != 4) {
+				return _make_error(p_id, -32602, "Material color must contain 3 or 4 components.");
+			}
+			Ref<StandardMaterial3D> material;
+			material.instantiate();
+			material->set_albedo(Color(components[0], components[1], components[2], components.size() == 4 ? float(components[3]) : 1.0f));
+			material->set_metallic(CLAMP(float(p_args.get("metallic", 0.0)), 0.0f, 1.0f));
+			material->set_roughness(CLAMP(float(p_args.get("roughness", 0.5)), 0.0f, 1.0f));
+			mesh_node->set_material_override(material);
+			result["metallic"] = material->get_metallic();
+			result["roughness"] = material->get_roughness();
+		}
+	} else {
+		return _make_error(p_id, -32602, "Unsupported scene operation.");
 	}
 	return result;
 }

@@ -203,6 +203,7 @@
     "description": "Creates, updates, or attaches a project script.",
     "inputSchema": {
       "additionalProperties": false,
+      "required": ["action", "script_path"],
       "properties": {
         "action": {
           "enum": [
@@ -213,7 +214,17 @@
           "type": "string"
         },
         "content": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1,
+          "description": "Required for create and update."
+        },
+        "scene_path": {
+          "type": "string",
+          "description": "Target project scene for attach."
+        },
+        "node_path": {
+          "type": "string",
+          "description": "Node to attach to, relative to the scene root. Defaults to the root."
         },
         "script_path": {
           "type": "string"

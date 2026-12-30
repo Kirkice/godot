@@ -39,6 +39,7 @@ def catalog():
 
 TOOLS = catalog()
 NAMES = {tool["name"] for tool in TOOLS}
+REVIEW_TOOLS = {tool["name"] for tool in TOOLS if tool.get("x-godot-requires-confirmation")}
 # Never expose the editor-issued credential in tool arguments, logs or results.
 SESSIONS = {}
 RUST_CLIENTS = {}
@@ -120,7 +121,7 @@ def call(name, arguments):
         elif name in {"godot.test", "godot.build"}:
             timeout = 260
         else:
-            timeout = 90 if name in SESSION_TOOLS else 15
+            timeout = 90 if name in REVIEW_TOOLS or name in SESSION_TOOLS else 15
         response = invoke(project["endpoint"], name, arguments, project["project_root"], timeout=timeout)
     except (OSError, HTTPException, ValueError) as exc:
         return tool_result({"message": f"Editor connection failed: {exc}. Check the project before retrying."}, True)

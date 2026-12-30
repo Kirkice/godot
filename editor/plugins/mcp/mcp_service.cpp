@@ -38,6 +38,7 @@
 #include "tools.gen.h"
 #include "servers/display/display_server.h"
 
+#include "core/crypto/crypto_core.h"
 #include "core/io/json.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -51,6 +52,7 @@
 #include "core/os/time.h"
 #include "core/string/print_string.h"
 #include "editor/file_system/editor_file_system.h"
+#include "editor/editor_data.h"
 #include "editor/editor_interface.h"
 #include "editor/run/editor_run.h"
 #include "editor/run/editor_run_bar.h"
@@ -66,12 +68,6 @@
 #include "scene/resources/curve.h"
 #include "scene/resources/gradient.h"
 #include "scene/3d/camera_3d.h"
-#include "scene/3d/light_3d.h"
-#include "scene/3d/mesh_instance_3d.h"
-#include "scene/3d/node_3d.h"
-#include "scene/resources/material.h"
-#include "scene/resources/mesh.h"
-#include "scene/resources/3d/primitive_meshes.h"
 
 void MCPService::_on_camera_screenshot(int64_t p_width, int64_t p_height, const String &p_embedded_path, const Rect2i &p_rect, const String &p_output_path) {
 	if (p_embedded_path.is_empty()) return;
@@ -128,7 +124,7 @@ void MCPService::_bind_methods() {
 }
 
 bool MCPService::_is_project_path(const String &p_path) const {
-	return p_path.begins_with("res://") && !p_path.contains("..") && !p_path.contains("\\") && !p_path.is_empty();
+	return p_path.begins_with("res://") && !p_path.contains("..") && !p_path.contains("\\") && p_path == p_path.simplify_path();
 }
 
 Dictionary MCPService::_tool_response(const Variant &p_id, const Dictionary &p_result) const {
@@ -139,35 +135,184 @@ Dictionary MCPService::_tool_response(const Variant &p_id, const Dictionary &p_r
 	return response;
 }
 
-void MCPService::_refresh_scene_after_mutation(const String &p_scene_path) {
-	if (EditorFileSystem::get_singleton() != nullptr) {
-		EditorFileSystem::get_singleton()->scan();
+String MCPService::_path_key(const String &p_path) const {
+	return case_sensitive_paths ? p_path : p_path.to_lower();
+}
+
+String MCPService::_project_file_path(const String &p_path) const {
+	if (case_sensitive_paths || p_path.is_empty()) {
+		return p_path;
 	}
-	if (EditorInterface::get_singleton() != nullptr && EditorInterface::get_singleton()->get_edited_scene_root() != nullptr && EditorInterface::get_singleton()->get_edited_scene_root()->get_scene_file_path() == p_scene_path) {
-		EditorInterface::get_singleton()->reload_scene_from_path(p_scene_path);
+	// Preserve the editor's spelling. A tab can exist before the filesystem scan finishes.
+	if (p_path.get_extension().nocasecmp_to("tscn") == 0 || p_path.get_extension().nocasecmp_to("scn") == 0) {
+		const EditorData &data = EditorNode::get_editor_data();
+		for (int i = 0; i < data.get_edited_scene_count(); i++) {
+			const String path = data.get_scene_path(i);
+			if (path.nocasecmp_to(p_path) == 0) {
+				return path;
+			}
+		}
+	}
+	int index;
+	EditorFileSystemDirectory *dir = EditorFileSystem::get_singleton()->find_file(p_path, &index);
+	return dir ? dir->get_file_path(index) : p_path;
+}
+
+String MCPService::_scene_write_error(const String &p_scene_path) const {
+	EditorData &data = EditorNode::get_editor_data();
+	const int tab = data.get_edited_scene_from_path(p_scene_path);
+	if (tab < 0) {
+		return String();
+	}
+	if (EditorNode::get_singleton()->is_changing_scene()) {
+		return "Wait for the editor to finish changing scenes.";
+	}
+	if (tab == data.get_edited_scene()) {
+		// Flush pending inspector edits before checking the tab's history, not at reload.
+		data.apply_changes_in_editors();
+	}
+	if (EditorNode::get_singleton()->is_scene_unsaved(tab)) {
+		return "Save or discard unsaved changes before modifying " + p_scene_path;
+	}
+	return String();
+}
+
+void MCPService::_refresh_files(const Vector<String> &p_paths) {
+	if (p_paths.is_empty()) {
+		return;
+	}
+	EditorFileSystem::get_singleton()->update_files(p_paths);
+	for (const String &path : p_paths) {
+		if (path.get_extension() == "tscn" && EditorNode::get_editor_data().get_edited_scene_from_path(path) >= 0 && FileAccess::exists(path)) {
+			EditorInterface::get_singleton()->reload_scene_from_path(path);
+		}
 	}
 }
 
-void MCPService::_track_transaction_file(const String &p_path) {
-	if (transaction_id.is_empty()) {
-		return;
-	}
-	for (const TransactionFile &file : transaction_files) {
-		if (file.path == p_path) {
-			return;
+bool MCPService::TransactionFile::snapshot(const String &p_path) {
+	path = p_path;
+	existed = FileAccess::exists(path);
+	if (existed) {
+		Ref<FileAccess> source = FileAccess::open(path, FileAccess::READ);
+		if (source.is_null()) {
+			return false;
+		}
+		const uint64_t length = source->get_length();
+		backup_data = source->get_buffer(length);
+		if (uint64_t(backup_data.size()) != length) {
+			return false;
 		}
 	}
-	TransactionFile file;
-	file.path = p_path;
-	const String absolute_path = ProjectSettings::get_singleton()->globalize_path(p_path);
-	file.existed = FileAccess::exists(absolute_path);
-	if (file.existed) {
-		file.backup_data = FileAccess::get_file_as_bytes(absolute_path);
+	if (path == "res://project.godot") {
+		main_scene = ProjectSettings::get_singleton()->get_setting("application/run/main_scene", "");
 	}
-	transaction_files.push_back(file);
-	if (!transaction_created_files.has(p_path)) {
-		transaction_created_files.push_back(p_path);
+	return true;
+}
+
+bool MCPService::TransactionFile::matches_write() const {
+	return (path != "res://project.godot" || ProjectSettings::get_singleton()->get_setting("application/run/main_scene", "") == written_main_scene) &&
+			FileAccess::get_sha256(path) == written_hash;
+}
+
+bool MCPService::TransactionFile::restore() const {
+	if (!existed) {
+		return !FileAccess::exists(path) || DirAccess::remove_absolute(ProjectSettings::get_singleton()->globalize_path(path)) == OK;
 	}
+	uint8_t digest[32];
+	CryptoCore::sha256(backup_data.ptr(), backup_data.size(), digest);
+	const String original = String::hex_encode_buffer(digest, sizeof(digest));
+	// A failed open may have left a read-only file entirely untouched.
+	if (FileAccess::get_sha256(path) != original) {
+		Ref<FileAccess> output = FileAccess::open(path, FileAccess::WRITE);
+		if (output.is_null() || !output->store_buffer(backup_data)) {
+			return false;
+		}
+		output->close();
+		if (FileAccess::get_sha256(path) != original) {
+			return false;
+		}
+	}
+	if (path == "res://project.godot") {
+		ProjectSettings::get_singleton()->set_setting("application/run/main_scene", main_scene);
+	}
+	return true;
+}
+
+Dictionary MCPService::_write_files(const Variant &p_id, const Vector<FileWrite> &p_writes) {
+	// A failed request restores its own starting point, not the transaction's
+	// first snapshot (which may predate several successful requests).
+	Vector<TransactionFile> before;
+	before.resize(p_writes.size());
+	for (int i = 0; i < p_writes.size(); i++) {
+		const String &path = p_writes[i].path;
+		const TransactionFile *tracked = transaction_files.getptr(_path_key(path));
+		if (tracked && !tracked->matches_write()) {
+			return _make_error(p_id, -32040, "File changed outside this transaction: " + path);
+		}
+		if (!before.write[i].snapshot(path)) {
+			return _make_error(p_id, -32012, "Could not back up " + path);
+		}
+	}
+
+	for (int i = 0; i < p_writes.size(); i++) {
+		const FileWrite &write = p_writes[i];
+		TransactionFile &file = before.write[i];
+		bool saved;
+		if (write.resource.is_valid()) {
+			// Keep the real save path for UIDs, but defer ResourceSaver's res://
+			// filesystem callback until the entire batch has succeeded.
+			saved = ResourceSaver::save(write.resource, ProjectSettings::get_singleton()->globalize_path(file.path)) == OK;
+		} else if (file.path == "res://project.godot") {
+			ProjectSettings *settings = ProjectSettings::get_singleton();
+			file.written_main_scene = write.text;
+			settings->set_setting("application/run/main_scene", write.text);
+			saved = settings->save() == OK;
+			if (!saved) {
+				settings->set_setting("application/run/main_scene", file.main_scene);
+			}
+		} else {
+			Ref<FileAccess> output = FileAccess::open(file.path, FileAccess::WRITE);
+			saved = output.is_valid() && output->store_string(write.text);
+			if (output.is_valid()) {
+				output->close();
+			}
+		}
+		if (saved && !transaction_id.is_empty()) {
+			file.written_hash = FileAccess::get_sha256(file.path);
+			saved = !file.written_hash.is_empty();
+		}
+		if (!saved) {
+			String failed;
+			for (int j = i; j >= 0; j--) {
+				if (!before[j].restore()) {
+					failed += " " + before[j].path;
+				}
+			}
+			if (!failed.is_empty()) {
+				return _make_error(p_id, -32012, "Write failed; could not restore:" + failed);
+			}
+			return _make_error(p_id, file.path.get_extension() == "gd" ? -32042 : -32030, "Could not save " + file.path);
+		}
+	}
+
+	Vector<String> paths;
+	for (const TransactionFile &file : before) {
+		if (!transaction_id.is_empty()) {
+			const String key = _path_key(file.path);
+			TransactionFile *tracked = transaction_files.getptr(key);
+			if (tracked) {
+				tracked->written_hash = file.written_hash;
+				tracked->written_main_scene = file.written_main_scene;
+			} else {
+				transaction_files.insert(key, file);
+			}
+		}
+		if (file.path != "res://project.godot") {
+			paths.push_back(file.path);
+		}
+	}
+	_refresh_files(paths);
+	return {};
 }
 
 void MCPService::_append_audit(const String &p_method, const String &p_outcome, const String &p_detail) {
@@ -212,7 +357,13 @@ Dictionary MCPService::_make_status_result() const {
 	result["transaction_active"] = !transaction_id.is_empty();
 	result["transaction_id"] = transaction_id;
 	result["transaction_label"] = transaction_label;
-	result["transaction_created_files"] = transaction_created_files.size();
+	int created_files = 0;
+	for (const KeyValue<String, TransactionFile> &entry : transaction_files) {
+		if (!entry.value.existed) {
+			created_files++;
+		}
+	}
+	result["transaction_created_files"] = created_files;
 	result["require_confirmation"] = require_confirmation;
 	result["pending_confirmation"] = !pending_confirmation_id.is_empty();
 	result["pending_confirmation_id"] = pending_confirmation_id;
@@ -270,9 +421,6 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 		const Dictionary params = p_request.get("params", Dictionary());
 		transaction_label = params.get("label", "MCP transaction");
 		transaction_id = vformat("txn-%d", Time::get_singleton()->get_ticks_msec());
-		transaction_connection_generation = connection_generation;
-		transaction_created_files.clear();
-		transaction_files.clear();
 		_append_audit(method, "started", transaction_id);
 		Dictionary result;
 		result["transactionId"] = transaction_id;
@@ -294,32 +442,41 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			_append_audit(method, "files_committed", itos(transaction_files.size()));
 		}
 		if (outcome == "rolled_back") {
-			for (const TransactionFile &file : transaction_files) {
-				const String absolute_path = ProjectSettings::get_singleton()->globalize_path(file.path);
-				if (!file.existed) {
-					DirAccess::remove_absolute(absolute_path);
-					_append_audit(method, "file_removed", file.path);
-				} else {
-					Ref<FileAccess> backup = FileAccess::open(absolute_path, FileAccess::WRITE);
-					if (backup.is_valid()) {
-						backup->store_buffer(file.backup_data);
-					} else {
-						_append_audit(method, "restore_failed", file.path);
-						continue;
+			// Check every conflict before restoring even one file. Saving a tab
+			// clears its dirty flag but does not make the new contents ours.
+			for (const KeyValue<String, TransactionFile> &entry : transaction_files) {
+				const TransactionFile &file = entry.value;
+				if (file.path.get_extension() == "tscn") {
+					const String error = _scene_write_error(_project_file_path(file.path));
+					if (!error.is_empty()) {
+						return _make_error(request_id, -32040, error);
 					}
-					_append_audit(method, "file_restored", file.path);
+				}
+				if (!file.matches_write()) {
+					return _make_error(request_id, -32040, "File changed outside this transaction: " + file.path);
 				}
 			}
-			if (EditorFileSystem::get_singleton() != nullptr) {
-				EditorFileSystem::get_singleton()->scan();
+			Vector<String> paths;
+			while (!transaction_files.is_empty()) {
+				auto last = transaction_files.last();
+				const TransactionFile &file = last->value;
+				if (!file.restore()) {
+					_append_audit(method, "restore_failed", file.path);
+					_refresh_files(paths);
+					return _make_error(request_id, -32012, "Could not roll back " + file.path);
+				}
+				_append_audit(method, file.existed ? "file_restored" : "file_removed", file.path);
+				if (file.path != "res://project.godot") {
+					paths.push_back(_project_file_path(file.path));
+				}
+				transaction_files.remove(last);
 			}
+			_refresh_files(paths);
 		}
 		_append_audit(method, outcome, completed_id);
 		transaction_id.clear();
 		transaction_label.clear();
-		transaction_created_files.clear();
 		transaction_files.clear();
-		transaction_connection_generation = 0;
 		Dictionary result;
 		result["transactionId"] = completed_id;
 		result["outcome"] = outcome;
@@ -368,14 +525,6 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 		const String confirmation_id = params.get("confirmationId", "");
 		if (pending_confirmation_id.is_empty() || confirmation_id != pending_confirmation_id) {
 			return _make_error(request_id, -32021, "Confirmation request is not active.");
-		}
-		if (Time::get_singleton()->get_ticks_msec() - pending_confirmation_started_msec > 60000) {
-			const String expired_id = pending_confirmation_id;
-			pending_confirmation_id.clear();
-			pending_confirmation_tool.clear();
-			pending_confirmation_started_msec = 0;
-			_append_audit("confirmation", "expired", expired_id);
-			return _make_error(request_id, -32023, "Confirmation request has expired.");
 		}
 		const String confirmed_tool = pending_confirmation_tool;
 		const bool approved = method == "godot.confirmation.approve";
@@ -472,13 +621,17 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 		}
 		const bool session_control = name == "godot.run" || name == "godot.input" || name == "godot.undo";
 		const bool status_only = (name == "godot.run" || name == "godot.undo" || name == "godot.build") && args.get("action", "status") == "status";
-		const bool has_approval = approved_confirmation_tool == name || bool(params.get("_internal_compat", false)) || (trusted && session_control);
-		if (approved_confirmation_tool == name && !status_only) {
+		const bool interactive = params.get("interactive", false);
+		const bool rpc_approved = !interactive && approved_confirmation_tool == name;
+		const bool has_approval = rpc_approved || bool(params.get("_internal_compat", false)) || (trusted && session_control);
+		if (rpc_approved && !status_only) {
 			approved_confirmation_tool.clear();
 		}
 		if (require_confirmation && *needs_confirmation && !status_only && !has_approval) {
-			if ((session_control || name == "godot.test" || name == "godot.build") && bool(params.get("interactive", false)) &&
-					DisplayServer::get_singleton()->get_name() != "headless") {
+			if (interactive) {
+				if (DisplayServer::get_singleton()->get_name() == "headless") {
+					return _make_error(request_id, -32020, "Interactive approval requires a graphical Godot editor.");
+				}
 				_review_request(p_request);
 				return {};
 			}
@@ -529,42 +682,6 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			runtime->start(name, args, callable_mp(this, &MCPService::_finish_operation));
 			return {};
 		}
-		if (name == "godot.scene.mutate") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const Array operations = arguments.get("operations", Array());
-			if (operations.is_empty()) return _make_error(request_id, -32602, "At least one scene operation is required.");
-			Dictionary request_copy = p_request;
-			Dictionary forwarded = params;
-			forwarded["_internal_compat"] = true;
-			Dictionary batch_result;
-			Array results;
-			for (int operation_index = 0; operation_index < operations.size(); operation_index++) {
-				Dictionary current = operations[operation_index];
-				if (arguments.has("scene_path")) current["scene_path"] = arguments["scene_path"];
-				const String current_action = current.get("action", "");
-				String current_legacy_name;
-				if (current_action == "add_node") current_legacy_name = "godot.scene.add_node";
-				else if (current_action == "add_3d_node") current_legacy_name = "godot.scene.add_3d_node";
-				else if (current_action == "remove_node") current_legacy_name = "godot.scene.remove_node";
-				else if (current_action == "rename_node") current_legacy_name = "godot.scene.rename_node";
-				else if (current_action == "reparent_node") current_legacy_name = "godot.scene.reparent_node";
-				else if (current_action == "set_transform") current_legacy_name = "godot.scene.set_transform";
-				else if (current_action == "set_property") current_legacy_name = "godot.scene.set_property";
-				else if (current_action == "set_mesh") current_legacy_name = "godot.scene.set_mesh";
-				else if (current_action == "set_material") current_legacy_name = "godot.scene.set_material";
-				else return _make_error(request_id, -32602, "Unsupported scene operation.");
-				forwarded["name"] = current_legacy_name;
-				forwarded["arguments"] = current;
-				request_copy["params"] = forwarded;
-				Dictionary operation_response = _handle_rpc(request_copy);
-				if (operation_response.has("error")) return operation_response;
-				results.push_back(operation_response.get("result", Dictionary()));
-			}
-			batch_result["updated"] = true;
-			batch_result["operation_count"] = results.size();
-			batch_result["results"] = results;
-			return _tool_response(request_id, batch_result);
-		}
 		if (name == "godot.project.inspect") {
 			Dictionary result = _make_status_result();
 			result["project_path"] = "res://";
@@ -583,7 +700,8 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			if (!path.is_empty() && (!_is_project_path(path) || (path.get_extension() != "tscn" && path.get_extension() != "scn"))) {
 				return _make_error(request_id, -32602, "Invalid project scene path.");
 			}
-			Dictionary query = args;
+			Dictionary query = args.duplicate();
+			query["scene_path"] = _project_file_path(path);
 			if (name == "godot.scene.list_nodes" && !query.has("recursive")) {
 				query["recursive"] = true;
 			}
@@ -597,7 +715,7 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			const String node_path = arguments.get("node_path", ".");
 			const String property = arguments.get("property", "");
 			if (!_is_project_path(scene_path) || scene_path.get_extension() != "tscn" || property.is_empty()) return _make_error(request_id, -32602, "Invalid scene property request.");
-			Ref<PackedScene> packed_scene = ResourceLoader::load(scene_path);
+			Ref<PackedScene> packed_scene = ResourceLoader::load(scene_path, "PackedScene", ResourceLoader::CACHE_MODE_IGNORE);
 			if (packed_scene.is_null()) return _make_error(request_id, -32033, "Scene could not be loaded.");
 			Node *root = packed_scene->instantiate();
 			Node *target = node_path == "." ? root : root->get_node_or_null(NodePath(node_path));
@@ -627,35 +745,36 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			}
 			return _tool_response(request_id, result);
 		}
+		if (name.begins_with("godot.scene.") || name == "godot.script.attach") {
+			return _mutate_scene(request_id, name, args);
+		}
 		if (name == "godot.script.edit" || name == "godot.script.create" || name == "godot.script.write") {
-			if (name == "godot.script.edit") {
-				const Dictionary arguments = params.get("arguments", Dictionary());
-				const String action = arguments.get("action", "update");
-				if (action == "attach") {
-					Dictionary forwarded = params;
-					forwarded["name"] = "godot.script.attach";
-					forwarded["_internal_compat"] = true;
-					Dictionary request_copy = p_request;
-					request_copy["params"] = forwarded;
-					return _handle_rpc(request_copy);
-				}
+			const String action = name == "godot.script.edit" ? String(args.get("action", "")) : (name == "godot.script.create" ? "create" : "update");
+			if (action == "attach") {
+				return _mutate_scene(request_id, "godot.script.attach", args);
 			}
-
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String script_path = arguments.get("script_path", "");
-			const String content = arguments.get("content", "");
-			if (!_is_project_path(script_path) || script_path.get_extension() != "gd" || content.length() > MAX_REQUEST_SIZE) return _make_error(request_id, -32602, "Invalid GDScript path or content.");
-			const String absolute_path = ProjectSettings::get_singleton()->globalize_path(script_path);
-			if (name == "godot.script.create" && FileAccess::exists(absolute_path)) return _make_error(request_id, -32041, "Script file already exists.");
-			_track_transaction_file(script_path);
-			Ref<FileAccess> file = FileAccess::open(absolute_path, FileAccess::WRITE);
-			if (file.is_null()) return _make_error(request_id, -32042, "Script file could not be opened for writing.");
-			file->store_string(content);
-			if (EditorFileSystem::get_singleton() != nullptr) EditorFileSystem::get_singleton()->scan();
-			Dictionary result;
-			result["script_path"] = script_path;
-			result["written"] = true;
-			return _tool_response(request_id, result);
+			if (action != "create" && action != "update") {
+				return _make_error(request_id, -32602, "Expected create, update or attach.");
+			}
+			const String requested = args.get("script_path", "");
+			const Variant content = args.get("content", Variant());
+			if (!_is_project_path(requested) || requested.get_extension() != "gd" || content.get_type() != Variant::STRING ||
+					String(content).is_empty() || String(content).length() > MAX_REQUEST_SIZE) {
+				return _make_error(request_id, -32602, "Provide a project GDScript path and non-empty script content.");
+			}
+			const String script_path = _project_file_path(requested);
+			const bool exists = FileAccess::exists(script_path);
+			if (action == "create" && exists) {
+				return _make_error(request_id, -32041, "Script file already exists.");
+			}
+			if (action == "update" && !exists && name == "godot.script.edit") {
+				return _make_error(request_id, -32040, "Script file does not exist.");
+			}
+			const Dictionary error = _write_files(request_id, { { script_path, {}, content } });
+			if (!error.is_empty()) {
+				return error;
+			}
+			return _tool_response(request_id, { { "script_path", script_path }, { "written", true } });
 		}
 		if (name == "godot.resource.inspect") {
 			const Dictionary arguments = params.get("arguments", Dictionary());
@@ -711,162 +830,14 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			Dictionary result; result["query"] = query; result["matches"] = matches;
 			return _tool_response(request_id, result);
 		}
-		if (name == "godot.script.attach") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String scene_path = arguments.get("scene_path", "");
-			const String node_path = arguments.get("node_path", ".");
-			const String script_path = arguments.get("script_path", "");
-			if (!_is_project_path(scene_path) || scene_path.get_extension() != "tscn" || !_is_project_path(script_path) || script_path.get_extension() != "gd") return _make_error(request_id, -32602, "Invalid scene or script path.");
-			Ref<PackedScene> packed_scene = ResourceLoader::load(scene_path);
-			Ref<Script> script = ResourceLoader::load(script_path);
-			if (packed_scene.is_null() || script.is_null()) return _make_error(request_id, -32043, "Scene or script could not be loaded.");
-			Node *root = packed_scene->instantiate();
-			Node *target = node_path == "." ? root : root->get_node_or_null(NodePath(node_path));
-			if (target == nullptr) { memdelete(root); return _make_error(request_id, -32034, "Scene node path was not found."); }
-			target->set_script(script);
-			Ref<PackedScene> updated; updated.instantiate(); updated->pack(root); memdelete(root);
-			if (ResourceSaver::save(updated, scene_path) != OK) return _make_error(request_id, -32030, "Scene could not be saved.");
-			_track_transaction_file(scene_path); _refresh_scene_after_mutation(scene_path);
-			Dictionary result; result["scene_path"] = scene_path; result["node_path"] = node_path; result["script_path"] = script_path; result["attached"] = true;
-			return _tool_response(request_id, result);
-		}
-		if (name == "godot.project.scan") {
-			if (EditorFileSystem::get_singleton() != nullptr) EditorFileSystem::get_singleton()->scan();
-			Dictionary result; result["scanned"] = true; result["project_path"] = "res://";
-			return _tool_response(request_id, result);
-		}
-		if (name == "godot.scene.add_3d_node") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String scene_path = arguments.get("scene_path", "");
-			const String parent_path = arguments.get("parent_path", ".");
-			const String node_type = arguments.get("node_type", "Node3D");
-			const String node_name = arguments.get("node_name", "MCPNode3D");
-			const bool approved_type = node_type == "Node3D" || node_type == "MeshInstance3D" || node_type == "Camera3D" || node_type == "DirectionalLight3D" || node_type == "OmniLight3D" || node_type == "SpotLight3D";
-			if (!scene_path.begins_with("res://") || scene_path.get_extension() != "tscn" || !approved_type || node_name.is_empty()) {
-				return _make_error(request_id, -32602, "Invalid 3D scene path, node type or node name.");
-			}
-			Ref<PackedScene> packed_scene = ResourceLoader::load(scene_path);
-			if (packed_scene.is_null()) {
-				return _make_error(request_id, -32033, "Scene could not be loaded.");
-			}
-			Node *root = packed_scene->instantiate();
-			Node *parent = parent_path == "." ? root : root->get_node_or_null(NodePath(parent_path));
-			if (parent == nullptr) {
-				memdelete(root);
-				return _make_error(request_id, -32034, "Scene parent path was not found.");
-			}
-			Object *object = ClassDB::instantiate(node_type);
-			Node *node = Object::cast_to<Node>(object);
-			if (node == nullptr) {
-				if (object != nullptr) memdelete(object);
-				memdelete(root);
-				return _make_error(request_id, -32602, "3D node type could not be instantiated.");
-			}
-			node->set_name(node_name);
-			parent->add_child(node);
-			node->set_owner(root);
-			Ref<PackedScene> updated;
-			updated.instantiate();
-			updated->pack(root);
-			memdelete(root);
-			const Error save_error = ResourceSaver::save(updated, scene_path);
-			if (save_error != OK) return _make_error(request_id, -32030, "Scene could not be saved.");
-			_track_transaction_file(scene_path);
-			_refresh_scene_after_mutation(scene_path);
-			_append_audit(name, "updated", scene_path);
-			Dictionary result;
-			result["updated"] = true;
-			result["scene_path"] = scene_path;
-			result["node_type"] = node_type;
-			result["node_name"] = node_name;
-			Dictionary response;
-			response["jsonrpc"] = jsonrpc_version();
-			response["id"] = request_id;
-			response["result"] = result;
-			return response;
-		}
-		if (name == "godot.scene.set_transform") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String scene_path = arguments.get("scene_path", "");
-			const String node_path = arguments.get("node_path", "");
-			const Array position = arguments.get("position", Array());
-			const Array rotation_degrees = arguments.get("rotation_degrees", Array());
-			const Array scale = arguments.get("scale", Array());
-			if (!scene_path.begins_with("res://") || scene_path.get_extension() != "tscn" || node_path.is_empty() || position.size() != 3 || rotation_degrees.size() != 3 || scale.size() != 3) return _make_error(request_id, -32602, "Transform requires scene_path, node_path and 3-component position, rotation_degrees, scale.");
-			Ref<PackedScene> packed_scene = ResourceLoader::load(scene_path);
-			if (packed_scene.is_null()) return _make_error(request_id, -32033, "Scene could not be loaded.");
-			Node *root = packed_scene->instantiate();
-			Node3D *node = Object::cast_to<Node3D>(root->get_node_or_null(NodePath(node_path)));
-			if (node == nullptr) { memdelete(root); return _make_error(request_id, -32034, "3D node path was not found."); }
-			node->set_position(Vector3((float)position[0], (float)position[1], (float)position[2]));
-			node->set_rotation_degrees(Vector3((float)rotation_degrees[0], (float)rotation_degrees[1], (float)rotation_degrees[2]));
-			node->set_scale(Vector3((float)scale[0], (float)scale[1], (float)scale[2]));
-			Ref<PackedScene> updated;
-			updated.instantiate(); updated->pack(root); memdelete(root);
-			if (ResourceSaver::save(updated, scene_path) != OK) return _make_error(request_id, -32030, "Scene could not be saved.");
-			_track_transaction_file(scene_path);
-			_refresh_scene_after_mutation(scene_path);
-			_append_audit(name, "updated", scene_path);
-			Dictionary result; result["updated"] = true; result["scene_path"] = scene_path; result["node_path"] = node_path;
-			Dictionary response; response["jsonrpc"] = jsonrpc_version(); response["id"] = request_id; response["result"] = result; return response;
-		}
-		if (name == "godot.scene.set_property") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String scene_path = arguments.get("scene_path", "");
-			const String node_path = arguments.get("node_path", "");
-			const String property = arguments.get("property", "");
-			const Variant value = arguments.get("value", Variant());
-			const bool allowed = property == "visible" || property == "omni_range" || property == "spot_range" || property == "spot_angle" || property == "light_energy" || property == "light_color" || property == "shadow_enabled" || property == "current" || property == "fov" || property == "near" || property == "far";
-			if (!scene_path.begins_with("res://") || scene_path.get_extension() != "tscn" || node_path.is_empty() || !allowed) return _make_error(request_id, -32602, "Property is not allowed.");
-			Ref<PackedScene> packed_scene = ResourceLoader::load(scene_path); if (packed_scene.is_null()) return _make_error(request_id, -32033, "Scene could not be loaded.");
-			Node *root = packed_scene->instantiate(); Node *node = root->get_node_or_null(NodePath(node_path));
-			if (node == nullptr) { memdelete(root); return _make_error(request_id, -32602, "Node or property value is invalid."); }
-			Variant typed_value = value;
-			if (property == "light_color" && value.get_type() == Variant::ARRAY) {
-				const Array components = value;
-				if (components.size() < 3 || components.size() > 4) { memdelete(root); return _make_error(request_id, -32602, "light_color requires RGB or RGBA components."); }
-				typed_value = Color((float)components[0], (float)components[1], (float)components[2], components.size() == 4 ? (float)components[3] : 1.0f);
-			}
-			node->set(property, typed_value);
-			Ref<PackedScene> updated; updated.instantiate(); updated->pack(root); memdelete(root);
-			if (ResourceSaver::save(updated, scene_path) != OK) return _make_error(request_id, -32030, "Scene could not be saved.");
-			_track_transaction_file(scene_path); _refresh_scene_after_mutation(scene_path); _append_audit(name, "updated", scene_path);
-			Dictionary result; result["updated"] = true; result["property"] = property; Dictionary response; response["jsonrpc"] = jsonrpc_version(); response["id"] = request_id; response["result"] = result; return response;
-		}
-		if (name == "godot.scene.set_mesh") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String scene_path = arguments.get("scene_path", "");
-			const String node_path = arguments.get("node_path", "");
-			const String mesh_type = arguments.get("mesh_type", "BoxMesh");
-			if (!scene_path.begins_with("res://") || scene_path.get_extension() != "tscn" || node_path.is_empty() || (mesh_type != "BoxMesh" && mesh_type != "SphereMesh" && mesh_type != "PlaneMesh")) return _make_error(request_id, -32602, "Mesh assignment arguments are invalid.");
-			Ref<PackedScene> packed_scene = ResourceLoader::load(scene_path); if (packed_scene.is_null()) return _make_error(request_id, -32033, "Scene could not be loaded.");
-			Node *root = packed_scene->instantiate(); MeshInstance3D *node = Object::cast_to<MeshInstance3D>(root->get_node_or_null(NodePath(node_path)));
-			if (node == nullptr) { memdelete(root); return _make_error(request_id, -32034, "MeshInstance3D node was not found."); }
-			Ref<Mesh> mesh;
-			if (mesh_type == "BoxMesh") { Ref<BoxMesh> value; value.instantiate(); mesh = value; }
-			else if (mesh_type == "SphereMesh") { Ref<SphereMesh> value; value.instantiate(); mesh = value; }
-			else { Ref<PlaneMesh> value; value.instantiate(); mesh = value; }
-			node->set_mesh(mesh);
-			Ref<PackedScene> updated; updated.instantiate(); updated->pack(root); memdelete(root); if (ResourceSaver::save(updated, scene_path) != OK) return _make_error(request_id, -32030, "Scene could not be saved.");
-			_track_transaction_file(scene_path); _refresh_scene_after_mutation(scene_path); _append_audit(name, "updated", scene_path);
-			Dictionary result; result["updated"] = true; result["mesh_type"] = mesh_type; Dictionary response; response["jsonrpc"] = jsonrpc_version(); response["id"] = request_id; response["result"] = result; return response;
-		}
-		if (name == "godot.scene.set_material") {
-			const Dictionary arguments = params.get("arguments", Dictionary()); const String scene_path = arguments.get("scene_path", ""); const String node_path = arguments.get("node_path", ""); const Variant color_value = arguments.get("color", Array());
-			if (!scene_path.begins_with("res://") || scene_path.get_extension() != "tscn" || node_path.is_empty()) return _make_error(request_id, -32602, "Material assignment arguments are invalid.");
-			Array components = color_value; if (components.size() != 3 && components.size() != 4) return _make_error(request_id, -32602, "Material color must contain 3 or 4 components.");
-			const float metallic = CLAMP((float)arguments.get("metallic", 0.0), 0.0f, 1.0f);
-			const float roughness = CLAMP((float)arguments.get("roughness", 0.5), 0.0f, 1.0f);
-			Ref<PackedScene> packed_scene = ResourceLoader::load(scene_path); if (packed_scene.is_null()) return _make_error(request_id, -32033, "Scene could not be loaded."); Node *root = packed_scene->instantiate(); MeshInstance3D *node = Object::cast_to<MeshInstance3D>(root->get_node_or_null(NodePath(node_path))); if (node == nullptr) { memdelete(root); return _make_error(request_id, -32034, "MeshInstance3D node was not found."); }
-			Ref<StandardMaterial3D> material; material.instantiate(); material->set_albedo(Color((float)components[0], (float)components[1], (float)components[2], components.size() == 4 ? (float)components[3] : 1.0f)); material->set_metallic(metallic); material->set_roughness(roughness); node->set_material_override(material);
-			Ref<PackedScene> updated; updated.instantiate(); updated->pack(root); memdelete(root); if (ResourceSaver::save(updated, scene_path) != OK) return _make_error(request_id, -32030, "Scene could not be saved."); _track_transaction_file(scene_path); _refresh_scene_after_mutation(scene_path); _append_audit(name, "updated", scene_path); Dictionary result; result["updated"] = true; result["metallic"] = metallic; result["roughness"] = roughness; Dictionary response; response["jsonrpc"] = jsonrpc_version(); response["id"] = request_id; response["result"] = result; return response;
-		}
 		if (name == "godot.project.set_main_scene") {
 			const Dictionary arguments = params.get("arguments", Dictionary());
 			const String scene_path = arguments.get("scene_path", "");
 			if (!scene_path.begins_with("res://") || scene_path.get_extension() != "tscn" || ResourceLoader::load(scene_path).is_null()) return _make_error(request_id, -32602, "scene_path must be an existing res:// .tscn scene.");
-			ProjectSettings::get_singleton()->set("application/run/main_scene", ResourceUID::path_to_uid(scene_path));
-			ProjectSettings::get_singleton()->save();
+			const Dictionary error = _write_files(request_id, { { "res://project.godot", {}, ResourceUID::path_to_uid(scene_path) } });
+			if (!error.is_empty()) {
+				return error;
+			}
 			_append_audit(name, "updated", scene_path);
 			Dictionary result; result["updated"] = true; result["scene_path"] = scene_path;
 			Dictionary response; response["jsonrpc"] = jsonrpc_version(); response["id"] = request_id; response["result"] = result; return response;
@@ -948,7 +919,7 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			const bool allow_overwrite = arguments.get("allow_overwrite", false);
 			const bool approved_resource_type = resource_type == "Resource" || resource_type == "Curve" || resource_type == "Gradient";
 			const String resource_absolute_path = ProjectSettings::get_singleton()->globalize_path(resource_path);
-			if (resource_path.is_empty() || !resource_path.begins_with("res://") || !(resource_path.get_extension() == "tres" || resource_path.get_extension() == "res") || !approved_resource_type) {
+			if (!_is_project_path(resource_path) || !(resource_path.get_extension() == "tres" || resource_path.get_extension() == "res") || !approved_resource_type) {
 				_append_audit(name, "rejected", "Invalid resource_path or resource_type.");
 				return _make_error(request_id, -32602, "resource_path must be res:// .tres/.res and resource_type must be approved.");
 			}
@@ -956,10 +927,6 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 				_append_audit(name, "rejected", "Refused to overwrite an existing resource.");
 				return _make_error(request_id, -32036, "Resource already exists; set allow_overwrite=true after confirmation.");
 			}
-			if (!has_approval && require_confirmation) {
-				return _make_error(request_id, -32020, "Tool confirmation is required.");
-			}
-			approved_confirmation_tool.clear();
 			Ref<Resource> resource;
 			if (resource_type == "Curve") {
 				Ref<Curve> curve;
@@ -1008,282 +975,16 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			} else {
 				resource.instantiate();
 			}
-			const Error save_error = ResourceSaver::save(resource, resource_path);
-			if (save_error != OK) {
-				_append_audit(name, "failed", vformat("ResourceSaver error %d", save_error));
-				return _make_error(request_id, -32030, "Resource could not be saved.");
-			}
-			_track_transaction_file(resource_path);
-			if (EditorFileSystem::get_singleton() != nullptr) {
-				EditorFileSystem::get_singleton()->scan();
+			const Dictionary error = _write_files(request_id, { { _project_file_path(resource_path), resource, {} } });
+			if (!error.is_empty()) {
+				_append_audit(name, "failed", resource_path);
+				return error;
 			}
 			Dictionary result;
 			result["created"] = true;
 			result["resource_path"] = resource_path;
 			result["resource_type"] = resource_type;
 			_append_audit(name, "created", resource_path);
-			Dictionary response;
-			response["jsonrpc"] = jsonrpc_version();
-			response["id"] = request_id;
-			response["result"] = result;
-			return response;
-		}
-		if (name == "godot.scene.reparent_node") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String scene_path = arguments.get("scene_path", "");
-			const String node_path = arguments.get("node_path", "");
-			const String new_parent_path = arguments.get("new_parent_path", ".");
-			if (scene_path.is_empty() || !scene_path.begins_with("res://") || scene_path.get_extension() != "tscn" || node_path.is_empty() || node_path == ".") {
-				_append_audit(name, "rejected", "Invalid scene_path or node_path.");
-				return _make_error(request_id, -32602, "scene_path and node_path are invalid.");
-			}
-			Ref<PackedScene> packed_scene = ResourceLoader::load(scene_path);
-			if (packed_scene.is_null()) {
-				return _make_error(request_id, -32033, "Scene could not be loaded.");
-			}
-			Node *scene_root = packed_scene->instantiate();
-			Node *target = scene_root->get_node_or_null(NodePath(node_path));
-			Node *new_parent = new_parent_path == "." ? scene_root : scene_root->get_node_or_null(NodePath(new_parent_path));
-			if (target == nullptr || target == scene_root || new_parent == nullptr || new_parent == target || target->is_ancestor_of(new_parent)) {
-				memdelete(scene_root);
-				return _make_error(request_id, -32034, "Node or new parent path was not found.");
-			}
-			const String old_path = node_path;
-			Node *old_parent = target->get_parent();
-			// Reparenting an instantiated PackedScene node must temporarily clear ownership;
-			// otherwise Godot rejects the hierarchy change as owner-inconsistent.
-			target->set_owner(nullptr);
-			old_parent->remove_child(target);
-			new_parent->add_child(target);
-			target->set_owner(scene_root);
-			Ref<PackedScene> updated_scene;
-			updated_scene.instantiate();
-			updated_scene->pack(scene_root);
-			memdelete(scene_root);
-			const Error save_error = ResourceSaver::save(updated_scene, scene_path);
-			if (save_error != OK) {
-				_append_audit(name, "failed", vformat("ResourceSaver error %d", save_error));
-				return _make_error(request_id, -32030, "Scene could not be saved.");
-			}
-			if (EditorFileSystem::get_singleton() != nullptr) {
-				EditorFileSystem::get_singleton()->scan();
-			}
-			_track_transaction_file(scene_path);
-			_append_audit(name, "updated", scene_path);
-			Dictionary result;
-			result["updated"] = true;
-			result["scene_path"] = scene_path;
-			result["old_path"] = old_path;
-			result["new_parent_path"] = new_parent_path;
-			Dictionary response;
-			response["jsonrpc"] = jsonrpc_version();
-			response["id"] = request_id;
-			response["result"] = result;
-			return response;
-		}
-		if (name == "godot.scene.rename_node") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String scene_path = arguments.get("scene_path", "");
-			const String node_path = arguments.get("node_path", "");
-			const String new_name = arguments.get("new_name", "");
-			if (scene_path.is_empty() || !scene_path.begins_with("res://") || scene_path.get_extension() != "tscn" || node_path.is_empty() || node_path == "." || new_name.is_empty() || new_name.find_char('/') >= 0) {
-				_append_audit(name, "rejected", "Invalid scene_path, node_path or new_name.");
-				return _make_error(request_id, -32602, "scene_path, node_path and new_name are invalid.");
-			}
-			_track_transaction_file(scene_path);
-			Ref<PackedScene> packed_scene = ResourceLoader::load(scene_path);
-			if (packed_scene.is_null()) {
-				return _make_error(request_id, -32033, "Scene could not be loaded.");
-			}
-			Node *scene_root = packed_scene->instantiate();
-			Node *target = scene_root->get_node_or_null(NodePath(node_path));
-			if (target == nullptr || target == scene_root) {
-				memdelete(scene_root);
-				return _make_error(request_id, -32034, "Scene child node path was not found.");
-			}
-			const String old_name = target->get_name();
-			target->set_name(new_name);
-			Ref<PackedScene> updated_scene;
-			updated_scene.instantiate();
-			updated_scene->pack(scene_root);
-			memdelete(scene_root);
-			const Error save_error = ResourceSaver::save(updated_scene, scene_path);
-			if (save_error != OK) {
-				_append_audit(name, "failed", vformat("ResourceSaver error %d", save_error));
-				return _make_error(request_id, -32030, "Scene could not be saved.");
-			}
-			if (EditorFileSystem::get_singleton() != nullptr) {
-				EditorFileSystem::get_singleton()->scan();
-			}
-			_track_transaction_file(scene_path);
-			_append_audit(name, "updated", scene_path);
-			Dictionary result;
-			result["updated"] = true;
-			result["scene_path"] = scene_path;
-			result["old_name"] = old_name;
-			result["new_name"] = new_name;
-			Dictionary response;
-			response["jsonrpc"] = jsonrpc_version();
-			response["id"] = request_id;
-			response["result"] = result;
-			return response;
-		}
-		if (name == "godot.scene.remove_node") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String scene_path = arguments.get("scene_path", "");
-			const String node_path = arguments.get("node_path", "");
-			if (scene_path.is_empty() || !scene_path.begins_with("res://") || scene_path.get_extension() != "tscn" || node_path.is_empty() || node_path == ".") {
-				_append_audit(name, "rejected", "Invalid scene_path or node_path.");
-				return _make_error(request_id, -32602, "scene_path must be res:// .tscn and node_path must identify a child node.");
-			}
-			_track_transaction_file(scene_path);
-			Ref<PackedScene> packed_scene = ResourceLoader::load(scene_path);
-			if (packed_scene.is_null()) {
-				return _make_error(request_id, -32033, "Scene could not be loaded.");
-			}
-			Node *scene_root = packed_scene->instantiate();
-			Node *target = scene_root->get_node_or_null(NodePath(node_path));
-			if (target == nullptr || target == scene_root || target->get_parent() == nullptr) {
-				memdelete(scene_root);
-				return _make_error(request_id, -32034, "Scene child node path was not found.");
-			}
-			const String removed_name = target->get_name();
-			target->get_parent()->remove_child(target);
-			memdelete(target);
-			Ref<PackedScene> updated_scene;
-			updated_scene.instantiate();
-			updated_scene->pack(scene_root);
-			memdelete(scene_root);
-			const Error save_error = ResourceSaver::save(updated_scene, scene_path);
-			if (save_error != OK) {
-				_append_audit(name, "failed", vformat("ResourceSaver error %d", save_error));
-				return _make_error(request_id, -32030, "Scene could not be saved.");
-			}
-			if (EditorFileSystem::get_singleton() != nullptr) {
-				EditorFileSystem::get_singleton()->scan();
-			}
-			_track_transaction_file(scene_path);
-			_append_audit(name, "updated", scene_path);
-			Dictionary result;
-			result["updated"] = true;
-			result["scene_path"] = scene_path;
-			result["node_path"] = node_path;
-			result["removed_name"] = removed_name;
-			Dictionary response;
-			response["jsonrpc"] = jsonrpc_version();
-			response["id"] = request_id;
-			response["result"] = result;
-			return response;
-		}
-		if (name == "godot.scene.add_node") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String scene_path = arguments.get("scene_path", "");
-			const String parent_path = arguments.get("parent_path", ".");
-			const String node_type = arguments.get("node_type", "Node");
-			const String node_name = arguments.get("node_name", "MCPNode");
-			const bool approved_node_type = node_type == "Node" || node_type == "Node2D" || node_type == "Node3D" || node_type == "Control";
-			if (scene_path.is_empty() || !scene_path.begins_with("res://") || scene_path.get_extension() != "tscn" || !approved_node_type || node_name.is_empty()) {
-				_append_audit(name, "rejected", "Invalid scene_path, node_type or node_name.");
-				return _make_error(request_id, -32602, "scene_path, node_type and node_name are invalid.");
-			}
-			_track_transaction_file(scene_path);
-			Ref<PackedScene> packed_scene = ResourceLoader::load(scene_path);
-			if (packed_scene.is_null()) {
-				return _make_error(request_id, -32033, "Scene could not be loaded.");
-			}
-			Node *scene_root = packed_scene->instantiate();
-			Node *parent = parent_path == "." ? scene_root : scene_root->get_node_or_null(NodePath(parent_path));
-			if (parent == nullptr) {
-				memdelete(scene_root);
-				return _make_error(request_id, -32034, "Scene parent path was not found.");
-			}
-			Object *node_object = ClassDB::instantiate(node_type);
-			Node *new_node = Object::cast_to<Node>(node_object);
-			if (new_node == nullptr) {
-				if (node_object != nullptr) {
-					memdelete(node_object);
-				}
-				memdelete(scene_root);
-				return _make_error(request_id, -32602, "node_type must be an approved Node class.");
-			}
-			new_node->set_name(node_name);
-			parent->add_child(new_node);
-			new_node->set_owner(scene_root);
-			Ref<PackedScene> updated_scene;
-			updated_scene.instantiate();
-			updated_scene->pack(scene_root);
-			memdelete(scene_root);
-			const Error save_error = ResourceSaver::save(updated_scene, scene_path);
-			if (save_error != OK) {
-				_append_audit(name, "failed", vformat("ResourceSaver error %d", save_error));
-				return _make_error(request_id, -32030, "Scene could not be saved.");
-			}
-			_track_transaction_file(scene_path);
-			_refresh_scene_after_mutation(scene_path);
-			_track_transaction_file(scene_path);
-			_append_audit(name, "updated", scene_path);
-			Dictionary result;
-			result["updated"] = true;
-			result["scene_path"] = scene_path;
-			result["parent_path"] = parent_path;
-			result["node_name"] = node_name;
-			Dictionary response;
-			response["jsonrpc"] = jsonrpc_version();
-			response["id"] = request_id;
-			response["result"] = result;
-			return response;
-		}
-		if (name == "godot.scene.create") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String scene_path = arguments.get("scene_path", "");
-			const String root_type = arguments.get("root_type", "Node");
-			const bool allow_overwrite = arguments.get("allow_overwrite", false);
-			const bool approved_root_type = root_type == "Node" || root_type == "Node2D" || root_type == "Node3D" || root_type == "Control";
-			const String scene_absolute_path = ProjectSettings::get_singleton()->globalize_path(scene_path);
-			if (scene_path.is_empty() || !scene_path.begins_with("res://") || scene_path.get_extension() != "tscn" || root_type.is_empty() || !approved_root_type) {
-				_append_audit(name, "rejected", "Invalid scene_path or root_type.");
-				return _make_error(request_id, -32602, "scene_path must be a res:// .tscn path and root_type must be an approved Node type.");
-			}
-			if (FileAccess::exists(scene_absolute_path) && !allow_overwrite) {
-				_append_audit(name, "rejected", "Refused to overwrite an existing scene.");
-				return _make_error(request_id, -32036, "Scene already exists; set allow_overwrite=true after confirmation.");
-			}
-			if (!has_approval && require_confirmation) {
-				// 场景写入必须在主线程执行，并且只允许受控的 PackedScene 保存路径。
-				_append_audit(name, "rejected", "Scene write requires explicit approval.");
-				return _make_error(request_id, -32020, "Tool confirmation is required.");
-			}
-			approved_confirmation_tool.clear();
-			Ref<PackedScene> packed_scene;
-			packed_scene.instantiate();
-			Object *root_object = ClassDB::instantiate(root_type);
-			Node *root_node = Object::cast_to<Node>(root_object);
-			if (root_node == nullptr) {
-				if (root_object != nullptr) {
-					memdelete(root_object);
-				}
-				return _make_error(request_id, -32602, "root_type must be a registered Node class.");
-			}
-			root_node->set_name("MCPRoot");
-			packed_scene->pack(root_node);
-			memdelete(root_node);
-			const Error save_error = ResourceSaver::save(packed_scene, scene_path);
-			if (save_error != OK) {
-				_append_audit(name, "failed", vformat("ResourceSaver error %d", save_error));
-				return _make_error(request_id, -32030, "Scene could not be saved.");
-			}
-			if (EditorFileSystem::get_singleton() != nullptr) {
-				EditorFileSystem::get_singleton()->scan();
-			}
-			Dictionary result;
-			result["created"] = true;
-			result["scene_path"] = scene_path;
-			result["root_type"] = root_type;
-			result["transaction_active"] = !transaction_id.is_empty();
-			if (!transaction_id.is_empty()) {
-				transaction_created_files.push_back(scene_path);
-			}
-			_append_audit(name, "created", scene_path);
 			Dictionary response;
 			response["jsonrpc"] = jsonrpc_version();
 			response["id"] = request_id;
@@ -1531,6 +1232,12 @@ void MCPService::_notification(int p_what) {
 		return;
 	}
 
+	if (!pending_confirmation_id.is_empty() && Time::get_singleton()->get_ticks_msec() - pending_confirmation_started_msec >= 60000) {
+		_append_audit("confirmation", "expired", pending_confirmation_id);
+		pending_confirmation_id.clear();
+		pending_confirmation_tool.clear();
+		pending_confirmation_started_msec = 0;
+	}
 	if (!session_token.is_empty() && Time::get_singleton()->get_ticks_msec() >= session_deadline) {
 		_revoke_session();
 	}
@@ -1611,6 +1318,7 @@ void MCPService::_notification(int p_what) {
 
 void MCPService::start(const String &p_bind_address, int p_port, bool p_require_confirmation) {
 	require_confirmation = p_require_confirmation;
+	case_sensitive_paths = DirAccess::create_for_path("res://")->is_case_sensitive("res://");
 	// Preserve pending transactions and the assigned port on policy-only changes.
 	if (is_running() && bind_address == p_bind_address && requested_port == p_port) {
 		return;
@@ -1652,9 +1360,7 @@ void MCPService::stop() {
 		_append_audit("godot.transaction", "aborted_on_stop", transaction_id);
 		transaction_id.clear();
 		transaction_label.clear();
-		transaction_created_files.clear();
 		transaction_files.clear();
-		transaction_connection_generation = 0;
 	}
 	if (is_running()) {
 		DirAccess::remove_absolute(editor_registration_path());
