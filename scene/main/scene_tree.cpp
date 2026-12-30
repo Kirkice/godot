@@ -2156,7 +2156,18 @@ SceneTree::SceneTree() {
 	root->set_screen_space_aa(Viewport::ScreenSpaceAA(ssaa_mode));
 
 	const bool use_taa = GLOBAL_DEF_BASIC("rendering/anti_aliasing/quality/use_taa", false);
-	root->set_use_taa(use_taa);
+	// DLAA uses the same jitter and motion-vector setup as TAA. TAA remains the fallback.
+	const bool request_dlss = int(GLOBAL_GET("rendering/anti_aliasing/quality/nvidia_dlss")) != 0 && !Engine::get_singleton()->is_editor_hint() && OS::get_singleton()->get_current_rendering_method() == "forward_plus";
+	if (request_dlss) {
+#ifdef GODOT_NGX_ENABLED
+		if (OS::get_singleton()->get_current_rendering_driver_name() != "d3d12") {
+			WARN_PRINT("NVIDIA DLSS requires Direct3D 12. Using TAA instead.");
+		}
+#else
+		WARN_PRINT("This build does not include NVIDIA NGX. Using TAA instead.");
+#endif
+	}
+	root->set_use_taa(use_taa || request_dlss);
 
 	const bool use_debanding = GLOBAL_GET("rendering/anti_aliasing/quality/use_debanding");
 	root->set_use_debanding(use_debanding);

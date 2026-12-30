@@ -47,6 +47,10 @@
 #include "servers/rendering/renderer_rd/effects/metal_fx.h"
 #endif
 
+#ifdef GODOT_NGX_ENABLED
+#include "servers/rendering/renderer_rd/effects/dlss.h"
+#endif
+
 #define RB_SCOPE_FORWARD_CLUSTERED SNAME("forward_clustered")
 #define RB_SCOPE_OBJECT_SHADOW SNAME("per_object_shadow")
 #define RB_OBJECT_SHADOW_MASK SNAME("mask")
@@ -773,6 +777,9 @@ private:
 
 	RendererRD::TAA *taa = nullptr;
 	RendererRD::FSR2Effect *fsr2_effect = nullptr;
+#ifdef GODOT_NGX_ENABLED
+	RendererRD::DLSSEffect dlss;
+#endif
 	RendererRD::SSEffects *ss_effects = nullptr;
 
 #ifdef METAL_MFXTEMPORAL_ENABLED

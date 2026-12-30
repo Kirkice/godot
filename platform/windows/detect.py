@@ -2,6 +2,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import methods
@@ -968,6 +969,39 @@ def configure_mingw(env: "SConsEnvironment"):
     env.Append(CPPDEFINES=["MINGW_ENABLED", ("MINGW_HAS_SECURE_API", 1)])
 
 
+def configure_ngx(env: "SConsEnvironment"):
+    if not env["d3d12"] or not env["forward_plus_renderer"]:
+        print_error("`ngx_sdk` requires `d3d12=yes`, `rendering_device=yes` and `forward_plus_renderer=yes`.")
+        sys.exit(255)
+    if env["arch"] != "x86_64" or not env.msvc or env["use_llvm"]:
+        print_error("`ngx_sdk` requires x86_64 MSVC (`arch=x86_64 use_mingw=no use_llvm=no`).")
+        sys.exit(255)
+    if env["use_static_cpp"] or env["debug_crt"]:
+        print_error("`nvsdk_ngx_d.lib` requires the /MD runtime (`use_static_cpp=no debug_crt=no`).")
+        sys.exit(255)
+
+    sdk = Path(env["ngx_sdk"])
+    if not sdk.is_absolute():
+        print_error("`ngx_sdk` must be an absolute path to the directory containing nvsdk_ngx.h.")
+        sys.exit(255)
+
+    nr_include = Path(env["ngx_nr_include"] or sdk).resolve()
+    library = sdk / "libs" / "nvsdk_ngx_d.lib"
+    for file in (
+        sdk / "nvsdk_ngx.h",
+        sdk / "nvsdk_ngx_defs.h",
+        sdk / "nvsdk_ngx_params.h",
+        sdk / "nvsdk_ngx_helpers.h",
+        nr_include / "nvsdk_ngx_defs_dlssnr.h",
+        library,
+    ):
+        if not file.is_file():
+            print_error(f"Missing NVIDIA NGX SDK file: {file}")
+            sys.exit(255)
+
+    env.Append(CPPDEFINES=["GODOT_NGX_ENABLED"], CPPPATH=[str(sdk), str(nr_include)], LIBS=[env.File(str(library))])
+
+
 def configure(env: "SConsEnvironment"):
     # Validate arch.
     supported_arches = ["x86_32", "x86_64", "arm32", "arm64"]
@@ -980,6 +1014,9 @@ def configure(env: "SConsEnvironment"):
         env.Append(CPPDEFINES=["ENABLE_PREFER_HIGH_PERFORMANCE_GPU"])
 
     env.msvc = "mingw" not in env["TOOLS"]
+    if env["ngx_sdk"]:
+        configure_ngx(env)
+
     if env.msvc:
         configure_msvc(env)
     else:

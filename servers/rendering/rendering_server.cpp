@@ -3771,6 +3771,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/smaa_edge_detection_threshold", PROPERTY_HINT_RANGE, "0.01,0.2,0.01"), 0.05);
 
 	GLOBAL_DEF("rendering/anti_aliasing/quality/use_debanding", false);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss", PROPERTY_HINT_ENUM, "Disabled,DLAA,DLAA + DLSS 5 Neural Rendering"), 0);
 
 	{
 		String mode_hints;

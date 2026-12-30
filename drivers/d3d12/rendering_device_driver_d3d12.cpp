@@ -1902,6 +1902,12 @@ RDD::TextureID RenderingDeviceDriverD3D12::_texture_create_shared_from_slice(Tex
 
 void RenderingDeviceDriverD3D12::texture_free(TextureID p_texture) {
 	TextureInfo *tex_info = (TextureInfo *)p_texture.id;
+#ifdef GODOT_NGX_ENABLED
+	if (!barrier_capabilities.enhanced_barriers_supported && !tex_info->main_texture) {
+		MutexLock lock(dlss_textures_mutex);
+		dlss_legacy_textures.erase(tex_info->resource);
+	}
+#endif
 	VersatileResource::free(resources_allocator, tex_info);
 }
 
@@ -2625,6 +2631,11 @@ RDD::CommandQueueID RenderingDeviceDriverD3D12::command_queue_create(CommandQueu
 	HRESULT res = device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(d3d_queue.GetAddressOf()));
 	ERR_FAIL_COND_V(!SUCCEEDED(res), CommandQueueID());
 
+#ifdef GODOT_NGX_ENABLED
+	if (p_identify_as_main_queue) {
+		dlss_queue = d3d_queue.Get();
+	}
+#endif
 	if (p_identify_as_main_queue && D3D12Hooks::get_singleton() != nullptr) {
 		D3D12Hooks::get_singleton()->set_command_queue(d3d_queue.Get());
 	}
@@ -5990,10 +6001,17 @@ uint64_t RenderingDeviceDriverD3D12::get_resource_native_handle(DriverResource p
 			return 0;
 		}
 		case DRIVER_RESOURCE_TEXTURE: {
-			const TextureInfo *tex_info = (const TextureInfo *)p_driver_id.id;
+			TextureInfo *tex_info = (TextureInfo *)p_driver_id.id;
 			if (tex_info->main_texture) {
 				tex_info = tex_info->main_texture;
 			}
+#ifdef GODOT_NGX_ENABLED
+			// Legacy barriers need the original state tracker, not just the native callback handle.
+			if (!barrier_capabilities.enhanced_barriers_supported) {
+				MutexLock lock(dlss_textures_mutex);
+				dlss_legacy_textures[tex_info->resource] = tex_info;
+			}
+#endif
 			return (uint64_t)tex_info->resource;
 		} break;
 		case DRIVER_RESOURCE_TEXTURE_VIEW: {
@@ -6188,6 +6206,10 @@ RenderingDeviceDriverD3D12::RenderingDeviceDriverD3D12(RenderingContextDriverD3D
 }
 
 RenderingDeviceDriverD3D12::~RenderingDeviceDriverD3D12() {
+#ifdef GODOT_NGX_ENABLED
+	// RenderingDevice::finalize() has stalled all frames before destroying the driver.
+	_dlss_shutdown();
+#endif
 	rtv_descriptor_heap_pool.free(null_rtv_alloc);
 
 	{

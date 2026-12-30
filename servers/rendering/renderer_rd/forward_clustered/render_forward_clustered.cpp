@@ -2581,6 +2581,13 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, p_render_data);
 	}
 
+#ifdef GODOT_NGX_ENABLED
+	const bool using_dlaa = rb_data.is_valid() && using_taa && !using_upscaling && !is_reflection_probe && dlss.process_dlaa(p_render_data, *copy_effects);
+	if (using_dlaa) {
+		using_taa = false;
+	}
+#endif
+
 	if (rb_data.is_valid() && (using_upscaling || using_taa)) {
 		if (scale_type == SCALE_FSR2) {
 			rb_data->ensure_fsr2(fsr2_effect);
@@ -2669,6 +2676,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		RENDER_TIMESTAMP("Tonemap");
 
 		_render_buffers_post_process_and_tonemap(p_render_data);
+#ifdef GODOT_NGX_ENABLED
+		if (using_dlaa) {
+			dlss.process_neural_rendering(p_render_data, *copy_effects);
+		}
+#endif
 	}
 
 	if (rb_data.is_valid()) {

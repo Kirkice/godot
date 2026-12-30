@@ -320,6 +320,17 @@ private:
 #endif
 	};
 
+#ifdef GODOT_NGX_ENABLED
+	struct DLSSSession;
+	DLSSSession *dlss_session = nullptr;
+	bool dlss_probed = false;
+	ID3D12CommandQueue *dlss_queue = nullptr;
+	Mutex dlss_textures_mutex;
+	HashMap<ID3D12Resource *, TextureInfo *> dlss_legacy_textures;
+
+	void _dlss_shutdown();
+#endif
+
 	HashMap<DXGI_FORMAT, uint32_t> format_sample_counts_mask_cache;
 	Mutex format_sample_counts_mask_cache_mutex;
 
@@ -943,6 +954,11 @@ public:
 
 	virtual void set_object_name(ObjectType p_type, ID p_driver_id, const String &p_name) override final;
 	virtual uint64_t get_resource_native_handle(DriverResource p_type, ID p_driver_id) override final;
+#ifdef GODOT_NGX_ENABLED
+	bool dlss_available();
+	bool dlss_nr_available();
+	void dlss_evaluate(CommandBufferID p_cmd, ID3D12Resource *p_color, ID3D12Resource *p_depth, ID3D12Resource *p_motion, ID3D12Resource *p_output, Vector2 p_jitter, bool p_reset, ID3D12Resource *p_control_mask = nullptr);
+#endif
 	virtual uint64_t get_total_memory_used() override final;
 	virtual uint64_t get_lazily_memory_used() override final;
 	virtual uint64_t limit_get(Limit p_limit) override final;
