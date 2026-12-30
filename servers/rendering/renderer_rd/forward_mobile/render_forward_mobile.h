@@ -88,7 +88,7 @@ private:
 		};
 
 		RID get_vrs_texture();
-		RID get_color_fbs(FramebufferConfigType p_config_type, bool p_resolve_depth = false);
+		RID get_color_fbs(FramebufferConfigType p_config_type, RID p_vrs_texture, bool p_resolve_depth = false);
 		virtual void free_data() override;
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override;
 

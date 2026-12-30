@@ -1053,6 +1053,10 @@ bool RendererSceneRenderRD::_debug_draw_can_use_effects(RSE::ViewportDebugDraw p
 }
 
 void RendererSceneRenderRD::_render_buffers_debug_draw(const RenderDataRD *p_render_data) {
+	_render_buffers_debug_draw(p_render_data, RID());
+}
+
+void RendererSceneRenderRD::_render_buffers_debug_draw(const RenderDataRD *p_render_data, RID p_vrs_texture) {
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
@@ -1062,11 +1066,20 @@ void RendererSceneRenderRD::_render_buffers_debug_draw(const RenderDataRD *p_ren
 	RID render_target = rb->get_render_target();
 
 	const auto rate_view = RendererRD::DebugEffects::get_shading_rate_view();
-	if ((rate_view == RendererRD::DebugEffects::RATE_VRS || rate_view == RendererRD::DebugEffects::RATE_VRS_OVERLAY) && rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
-		const RD::VRSMethod method = RD::get_singleton()->vrs_get_method();
-		if (method == RD::VRS_METHOD_FRAGMENT_SHADING_RATE || method == RD::VRS_METHOD_FRAGMENT_DENSITY_MAP) {
-			const Vector2 extent = Vector2(rb->get_internal_size()) / Vector2(RD::get_singleton()->vrs_get_texel_size());
-			debug_effects->draw_shading_rate(rb->get_texture(RB_SCOPE_VRS, RB_TEXTURE), texture_storage->render_target_get_rd_framebuffer(render_target), extent, method == RD::VRS_METHOD_FRAGMENT_DENSITY_MAP, rb->get_view_count() > 1, rate_view == RendererRD::DebugEffects::RATE_VRS_OVERLAY);
+	if (rate_view == RendererRD::DebugEffects::RATE_VRS || rate_view == RendererRD::DebugEffects::RATE_VRS_OVERLAY) {
+		RD *rd = RD::get_singleton();
+		const RD::VRSMethod method = rd->vrs_get_method();
+		const RID internal_texture = rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE) ? rb->get_texture(RB_SCOPE_VRS, RB_TEXTURE) : RID();
+		const RID rates = p_vrs_texture.is_valid() ? p_vrs_texture : internal_texture;
+		if ((method == RD::VRS_METHOD_FRAGMENT_SHADING_RATE || method == RD::VRS_METHOD_FRAGMENT_DENSITY_MAP) && rd->texture_is_valid(rates)) {
+			const RD::TextureFormat format = rd->texture_get_format(rates);
+			const bool multiview = rb->get_view_count() > 1;
+			const RD::TextureType type = multiview ? RD::TEXTURE_TYPE_2D_ARRAY : RD::TEXTURE_TYPE_2D;
+			if ((format.usage_bits & RD::TEXTURE_USAGE_SAMPLING_BIT) && format.format == rd->vrs_get_format() && format.texture_type == type && format.samples == RD::TEXTURE_SAMPLES_1) {
+				// Native XR density maps have their own resolution. Internal maps can end in a partial tile.
+				const Vector2 extent = rates == internal_texture ? Vector2(rb->get_internal_size()) / Vector2(rd->vrs_get_texel_size()) : Vector2(format.width, format.height);
+				debug_effects->draw_shading_rate(rates, texture_storage->render_target_get_rd_framebuffer(render_target), extent, method == RD::VRS_METHOD_FRAGMENT_DENSITY_MAP, multiview, rate_view == RendererRD::DebugEffects::RATE_VRS_OVERLAY);
+			}
 		}
 	}
 

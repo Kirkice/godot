@@ -245,7 +245,7 @@ RID RenderForwardMobile::RenderBufferDataForwardMobile::get_vrs_texture() {
 	return vrs_texture;
 }
 
-RID RenderForwardMobile::RenderBufferDataForwardMobile::get_color_fbs(FramebufferConfigType p_config_type, bool p_resolve_depth) {
+RID RenderForwardMobile::RenderBufferDataForwardMobile::get_color_fbs(FramebufferConfigType p_config_type, RID p_vrs_texture, bool p_resolve_depth) {
 	ERR_FAIL_NULL_V(render_buffers, RID());
 
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
@@ -261,20 +261,18 @@ RID RenderForwardMobile::RenderBufferDataForwardMobile::get_color_fbs(Framebuffe
 
 	uint32_t view_count = render_buffers->get_view_count();
 
-	RID vrs_texture = get_vrs_texture();
-
 	Vector<RID> textures;
 	int color_buffer_id = 0;
 	int depth_buffer_id = 1;
-	if (p_config_type == FB_CONFIG_RENDER_AND_POST_PASS && vrs_texture.is_valid() && texture_storage->render_target_is_subsampled_enabled(render_buffers->get_render_target())) {
+	if (p_config_type == FB_CONFIG_RENDER_AND_POST_PASS && p_vrs_texture.is_valid() && texture_storage->render_target_is_subsampled_enabled(render_buffers->get_render_target())) {
 		textures.push_back(use_msaa ? render_buffers->get_color_msaa_subsampled() : render_buffers->get_color_subsampled()); // 0 - color buffer.
 		textures.push_back(use_msaa ? render_buffers->get_depth_msaa_subsampled() : render_buffers->get_depth_subsampled()); // 1 - depth buffer.
 	} else {
 		textures.push_back(use_msaa ? render_buffers->get_color_msaa() : render_buffers->get_internal_texture()); // 0 - color buffer.
 		textures.push_back(use_msaa ? render_buffers->get_depth_msaa() : render_buffers->get_depth_texture()); // 1 - depth buffer.
 	}
-	if (vrs_texture.is_valid()) {
-		textures.push_back(vrs_texture); // 2 - vrs texture.
+	if (p_vrs_texture.is_valid()) {
+		textures.push_back(p_vrs_texture); // 2 - vrs texture.
 	}
 	if (use_msaa) {
 		color_buffer_id = textures.size();
@@ -881,7 +879,9 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	_update_vrs(rb);
 
-	if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
+	// Resolve the XR swapchain image once so every pass and the debug view use the same attachment.
+	const RID vrs_texture = rb_data.is_valid() ? rb_data->get_vrs_texture() : RID();
+	if (vrs_texture.is_valid()) {
 		global_pipeline_data_required.use_vrs = true;
 	}
 
@@ -1037,11 +1037,11 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 		if (using_subpass_post_process) {
 			// We can do all in one go.
-			framebuffer = rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_AND_POST_PASS, resolve_depth_buffer && supports_depth_resolve);
+			framebuffer = rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_AND_POST_PASS, vrs_texture, resolve_depth_buffer && supports_depth_resolve);
 			global_pipeline_data_required.use_subpass_post_pass = true;
 		} else {
 			// We separate things out.
-			framebuffer = rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_PASS, resolve_depth_buffer && supports_depth_resolve);
+			framebuffer = rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_PASS, vrs_texture, resolve_depth_buffer && supports_depth_resolve);
 			global_pipeline_data_required.use_separate_post_pass = true;
 		}
 		samplers = rb->get_samplers();
@@ -1058,8 +1058,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	if (render_target.is_valid()) {
 		// Set subsampled images as not allowed on this render target, if we are using incompatible rendering features.
-		bool has_vrs_texture = rb_data.is_valid() && rb_data->get_vrs_texture().is_valid();
-		texture_storage->render_target_set_subsampled_allowed(render_target, using_subpass_post_process && has_vrs_texture);
+		texture_storage->render_target_set_subsampled_allowed(render_target, using_subpass_post_process && vrs_texture.is_valid());
 	}
 
 	if (p_render_data->scene_data->view_count > 1) {
@@ -1073,7 +1072,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	if (global_surface_data.screen_texture_used || global_surface_data.depth_texture_used) {
 		if (rb_data.is_valid()) {
 			// Just called to create the framebuffer since we know we will need it later.
-			rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_PASS);
+			rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_PASS, vrs_texture);
 		}
 		global_pipeline_data_required.use_separate_post_pass = true;
 	}
@@ -1438,7 +1437,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		_disable_clear_request(p_render_data);
 	}
 
-	_render_buffers_debug_draw(p_render_data);
+	_render_buffers_debug_draw(p_render_data, vrs_texture);
 }
 
 /* these are being called from RendererSceneRenderRD::_pre_opaque_render */
