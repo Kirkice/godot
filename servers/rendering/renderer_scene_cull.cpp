@@ -3265,6 +3265,10 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 			}
 
 			for (uint32_t j = 0; j < cull_data.cull->shadow_count; j++) {
+				const auto &excluded = cull_data.cull->shadows[j].per_object_casters;
+				if (!excluded.is_empty() && (idata.flags & InstanceData::FLAG_CAST_SHADOWS) && excluded.has(idata.instance_geometry)) {
+					continue;
+				}
 				for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
 					if (!light_culler->cull_directional_light(cull_data.scenario->instance_aabbs[i], j, k)) { // pass the cascade index
 						continue;
@@ -3320,6 +3324,114 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 
 void RendererSceneCull::_scene_particles_set_view_axis(RID p_particles, const Vector3 &p_axis, const Vector3 &p_up_axis) {
 	RSG::particles_storage->particles_set_view_axis(p_particles, p_axis, p_up_axis);
+}
+
+void PerObjectShadow::set_group(uint64_t p_id, const Group &p_group) {
+	RendererSceneCull::singleton->per_object_shadow_groups.insert(p_id, p_group);
+}
+
+void PerObjectShadow::remove_group(uint64_t p_id) {
+	RendererSceneCull::singleton->per_object_shadow_groups.erase(p_id);
+}
+
+const PerObjectShadow::Frame &PerObjectShadow::get_frame() {
+	return RendererSceneCull::singleton->per_object_shadow_frame;
+}
+
+void RendererSceneCull::_collect_object_shadows(Instance *p_light, uint32_t p_light_index, const RendererSceneRender::CameraData &p_camera, uint32_t p_visible_layers, HashSet<RenderGeometryInstance *> *r_excluded) {
+	const float opacity = RSG::light_storage->light_get_param(p_light->base, RSE::LIGHT_PARAM_SHADOW_OPACITY);
+	const uint32_t layers = p_visible_layers & RSG::light_storage->light_get_shadow_caster_mask(p_light->base);
+	if (!layers || opacity <= 0.0f) {
+		return;
+	}
+
+	const Basis basis = p_light->transform.basis.orthonormalized();
+	const Transform3D world_to_camera = p_camera.main_transform.affine_inverse();
+	PerObjectShadow::Frame &frame = per_object_shadow_frame;
+	const uint32_t begin = frame.projections.size();
+	for (const KeyValue<uint64_t, PerObjectShadow::Group> &entry : per_object_shadow_groups) {
+		const PerObjectShadow::Group &group = entry.value;
+		if (group.light.is_valid() ? group.light != p_light->self : p_light_index != 0) {
+			continue;
+		}
+
+		const uint32_t first = frame.instances.size();
+		AABB bounds;
+		// Keep the light-space origin close to the caster, not at the world origin.
+		Transform3D light_to_world(basis, Vector3());
+		for (RID rid : group.casters) {
+			Instance *instance = instance_owner.get_or_null(rid);
+			if (!instance || instance->scenario != p_light->scenario || !instance->visible || !(instance->layer_mask & layers) || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+				continue;
+			}
+			InstanceGeometryData *geometry = static_cast<InstanceGeometryData *>(instance->base_data);
+			if (!geometry->can_cast_shadows || (instance->base_type == RSE::INSTANCE_PARTICLES && RSG::particles_storage->particles_is_inactive(instance->base))) {
+				continue;
+			}
+
+			if (frame.instances.size() == first) {
+				light_to_world.origin = instance->transformed_aabb.get_center();
+				bounds = light_to_world.xform_inv(instance->transformed_aabb);
+			} else {
+				bounds.merge_with(light_to_world.xform_inv(instance->transformed_aabb));
+			}
+			frame.instances.push_back(geometry->geometry_instance);
+		}
+		if (frame.instances.size() == first) {
+			continue;
+		}
+
+		const Vector3 center = light_to_world.xform(bounds.get_center());
+		const Vector3 camera_center = world_to_camera.xform(center);
+		bounds.grow_by(MAX(group.padding, 0.001f));
+		// Cull the whole receiver volume. A caster behind the camera can still cast into view.
+		AABB volume = bounds;
+		volume.position.z -= group.shadow_length;
+		volume.size.z += group.shadow_length;
+		if ((group.max_distance > 0.0f && camera_center.length_squared() > group.max_distance * group.max_distance) ||
+				!InstanceBounds(light_to_world.xform(volume)).in_frustum(cull.frustum)) {
+			frame.instances.resize(first);
+			continue;
+		}
+
+		light_to_world.origin = light_to_world.xform(bounds.get_center() + Vector3(0, 0, bounds.size.z * 0.5f));
+		const real_t depth = p_camera.is_orthogonal ? 1.0 : MAX(-camera_center.z, real_t(0.001));
+		const float coverage = MAX(bounds.size.x, bounds.size.y) * Math::abs(p_camera.main_projection[1][1]) / (2.0 * depth);
+		// Select once, before threaded cascade culling. Atlas packing can reduce
+		// resolution, but must render every group in this list.
+		uint32_t pos = frame.projections.size();
+		while (pos > begin && frame.projections[pos - 1].coverage < coverage) {
+			pos--;
+		}
+		if (pos == begin + PerObjectShadow::MAX_GROUPS_PER_LIGHT) {
+			frame.instances.resize(first);
+			continue;
+		}
+		if (frame.projections.size() == begin + PerObjectShadow::MAX_GROUPS_PER_LIGHT) {
+			frame.projections.resize(frame.projections.size() - 1);
+		}
+		frame.projections.insert(pos, { light_to_world, volume.size, group.bias, opacity, coverage, group.max_resolution, p_light_index, first, frame.instances.size() - first, RSG::light_storage->light_get_reverse_cull_face_mode(p_light->base), group.exclude_from_csm });
+
+		// Offscreen skinned meshes aren't necessarily in the camera's update list.
+		for (RID rid : group.casters) {
+			Instance *instance = instance_owner.get_or_null(rid);
+			if (instance && instance->scenario == p_light->scenario && instance->visible && instance->mesh_instance.is_valid()) {
+				scene_cull_result.mesh_instances.push_back(instance->mesh_instance);
+			}
+		}
+	}
+
+	if (r_excluded) {
+		for (uint32_t i = begin; i < frame.projections.size(); i++) {
+			const PerObjectShadow::ProjectionData &projection = frame.projections[i];
+			if (!projection.exclude_from_csm) {
+				continue;
+			}
+			for (uint32_t j = 0; j < projection.count; j++) {
+				r_excluded->insert(frame.instances[projection.first + j]);
+			}
+		}
+	}
 }
 
 void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_camera_data, const Ref<RenderSceneBuffers> &p_render_buffers, RID p_environment, RID p_force_camera_attributes, RID p_compositor, uint32_t p_visible_layers, RID p_scenario, RID p_viewport, RID p_shadow_atlas, RID p_reflection_probe, int p_reflection_probe_pass, float p_screen_mesh_lod_threshold, float p_window_output_max_value, bool p_using_shadows, RenderingServerTypes::RenderInfo *r_render_info) {
@@ -3380,6 +3492,11 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	Vector<Plane> planes = p_camera_data->main_projection.get_projection_planes(p_camera_data->main_transform);
 	cull.frustum = Frustum(planes);
 
+	scene_cull_result.clear();
+	per_object_shadow_frame.projections.clear();
+	per_object_shadow_frame.instances.clear();
+	const bool collect_object_shadows = !per_object_shadow_groups.is_empty() && p_using_shadows && p_reflection_probe.is_null() && RS::get_singleton()->get_current_rendering_method() == "forward_plus";
+	uint32_t directional_index = 0;
 	Vector<RID> directional_lights;
 	// directional lights
 	{
@@ -3401,8 +3518,16 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			//check shadow..
 
 			if (light) {
-				if (p_using_shadows && p_shadow_atlas.is_valid() && RSG::light_storage->light_has_shadow(E->base) && !(RSG::light_storage->light_get_type(E->base) == RSE::LIGHT_DIRECTIONAL && RSG::light_storage->light_directional_get_sky_mode(E->base) == RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY)) {
+				const bool sky_only = RSG::light_storage->light_directional_get_sky_mode(E->base) == RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY;
+				HashSet<RenderGeometryInstance *> *excluded = nullptr;
+				if (p_using_shadows && p_shadow_atlas.is_valid() && RSG::light_storage->light_has_shadow(E->base) && !sky_only) {
+					excluded = &cull.shadows[lights_with_shadow.size()].per_object_casters;
+					excluded->clear();
 					lights_with_shadow.push_back(E);
+				}
+				// The light UBO includes non-shadowed lights, the cascade list does not.
+				if (collect_object_shadows && !sky_only) {
+					_collect_object_shadows(E, directional_index++, *p_camera_data, p_visible_layers, excluded);
 				}
 				//add to list
 				directional_lights.push_back(light->instance);
@@ -3440,8 +3565,6 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			cull.sdfgi.region_count = pending_region_count;
 		}
 	}
-
-	scene_cull_result.clear();
 
 	{
 		uint64_t cull_from = 0;

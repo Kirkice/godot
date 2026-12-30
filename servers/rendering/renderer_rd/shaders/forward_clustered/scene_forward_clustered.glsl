@@ -1167,6 +1167,21 @@ vec3 encode24(vec3 v) {
 }
 #endif // MODE_RENDER_NORMAL_ROUGHNESS
 
+#if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(SHADOWS_DISABLED)
+float object_shadow_visibility(uint light_index) {
+	// Four bits per directional light. Zero means no object shadows for this light.
+	uint object_layer = (implementation_data.object_shadow_layers >> (4u * light_index)) & 15u;
+	if (object_layer == 0u) {
+		return 1.0;
+	}
+	uint layer = object_layer - 1u;
+#ifdef USE_MULTIVIEW
+	layer = layer * 2u + uint(ViewIndex);
+#endif
+	return texelFetch(sampler2DArray(object_shadow_mask, SAMPLER_NEAREST_CLAMP), ivec3(gl_FragCoord.xy, layer), 0).r;
+}
+#endif
+
 void fragment_shader(in SceneData scene_data) {
 	uint instance_index = instance_index_interp;
 
@@ -2619,6 +2634,7 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 
 #ifdef USE_VERTEX_LIGHTING
+					shadow = min(shadow, object_shadow_visibility(i));
 					diffuse_light *= mix(1.0, shadow, diffuse_light_interp.a);
 					direct_specular_light *= mix(1.0, shadow, specular_light_interp.a);
 #endif
@@ -2637,6 +2653,13 @@ void fragment_shader(in SceneData scene_data) {
 						shadow = min(shadow, sscs_shadow);
 					}
 				} // shadows
+#ifdef USE_VERTEX_LIGHTING
+				else if (implementation_data.object_shadow_layers != 0u) {
+					shadow = object_shadow_visibility(i);
+					diffuse_light *= mix(1.0, shadow, diffuse_light_interp.a);
+					direct_specular_light *= mix(1.0, shadow, specular_light_interp.a);
+				}
+#endif
 
 				if (i < 4) {
 					shadow0 |= uint(clamp(shadow * 255.0, 0.0, 255.0)) << (i * 8);
@@ -2649,6 +2672,7 @@ void fragment_shader(in SceneData scene_data) {
 		} else { // shadowmask_mode == LIGHTMAP_SHADOWMASK_MODE_ONLY
 
 #ifdef USE_VERTEX_LIGHTING
+			shadowmask = min(shadowmask, object_shadow_visibility(0u));
 			diffuse_light *= mix(1.0, shadowmask, diffuse_light_interp.a);
 			direct_specular_light *= mix(1.0, shadowmask, specular_light_interp.a);
 #endif
@@ -2734,6 +2758,8 @@ void fragment_shader(in SceneData scene_data) {
 			}
 
 			shadow = mix(1.0, shadow, directional_lights.data[i].shadow_opacity);
+
+			shadow = min(shadow, object_shadow_visibility(i));
 #endif
 
 			blur_shadow(shadow);

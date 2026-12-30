@@ -40,6 +40,7 @@
 #include "core/templates/rid_owner.h"
 #include "core/templates/self_list.h"
 #include "servers/rendering/instance_uniforms.h"
+#include "servers/rendering/per_object_shadow.h"
 #include "servers/rendering/renderer_scene_occlusion_cull.h"
 #include "servers/rendering/renderer_scene_render.h"
 #include "servers/rendering/rendering_method.h"
@@ -1006,6 +1007,10 @@ public:
 		}
 	};
 
+	HashMap<uint64_t, PerObjectShadow::Group> per_object_shadow_groups;
+	PerObjectShadow::Frame per_object_shadow_frame;
+	void _collect_object_shadows(Instance *p_light, uint32_t p_light_index, const RendererSceneRender::CameraData &p_camera, uint32_t p_visible_layers, HashSet<RenderGeometryInstance *> *r_excluded);
+
 	InstanceCullResult scene_cull_result;
 	LocalVector<InstanceCullResult> scene_cull_result_threads;
 
@@ -1093,6 +1098,7 @@ public:
 		struct Shadow {
 			RID light_instance;
 			uint32_t caster_mask;
+			HashSet<RenderGeometryInstance *> per_object_casters;
 			struct Cascade {
 				Frustum frustum;
 

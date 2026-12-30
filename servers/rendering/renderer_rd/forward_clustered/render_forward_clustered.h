@@ -35,6 +35,7 @@
 #include "servers/rendering/renderer_rd/cluster_builder_rd.h"
 #include "servers/rendering/renderer_rd/effects/fsr2.h"
 #include "servers/rendering/renderer_rd/effects/motion_vectors_store.h"
+#include "servers/rendering/renderer_rd/effects/per_object_shadow_resolve.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/effects/taa.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
@@ -47,6 +48,8 @@
 #endif
 
 #define RB_SCOPE_FORWARD_CLUSTERED SNAME("forward_clustered")
+#define RB_SCOPE_OBJECT_SHADOW SNAME("per_object_shadow")
+#define RB_OBJECT_SHADOW_MASK SNAME("mask")
 
 #define RB_TEX_SPECULAR SNAME("specular")
 #define RB_TEX_SPECULAR_MSAA SNAME("specular_msaa")
@@ -86,6 +89,13 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 	/* Scene Shader */
 
 	SceneShaderForwardClustered scene_shader;
+
+	RendererRD::PerObjectShadowResolve *object_shadow_resolve = nullptr;
+	PagedArrayPool<RenderGeometryInstance *> object_shadow_pool{ 64 };
+	PagedArray<RenderGeometryInstance *> object_shadow_instances;
+	LocalVector<RendererRD::PerObjectShadowResolve::Slice> object_shadow_slices;
+	uint32_t object_shadow_layers = 0;
+	void _render_object_shadows(RenderDataRD *p_render_data);
 
 public:
 	/* Framebuffer */
@@ -314,7 +324,7 @@ private:
 			uint32_t ss_effects_flags;
 			float ssao_light_affect;
 			float ssao_ao_affect;
-			uint32_t pad1;
+			uint32_t object_shadow_layers;
 
 			float sdf_to_bounds[16];
 
