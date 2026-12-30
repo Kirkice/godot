@@ -526,6 +526,21 @@ void LightStorage::reflection_probe_set_update_mode(RID p_probe, RSE::Reflection
 	reflection_probe->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_REFLECTION_PROBE);
 }
 
+void LightStorage::reflection_probe_set_baked_cubemap(RID p_probe, RID p_cubemap) {
+	ReflectionProbe *probe = reflection_probe_owner.get_or_null(p_probe);
+	ERR_FAIL_NULL(probe);
+	probe->baked_cubemap = p_cubemap;
+	probe->cubemap_version++;
+	probe->baked_exposure = 1.0f;
+	probe->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_REFLECTION_PROBE);
+}
+
+bool LightStorage::reflection_probe_has_baked_cubemap(RID p_probe) const {
+	const ReflectionProbe *probe = reflection_probe_owner.get_or_null(p_probe);
+	ERR_FAIL_NULL_V(probe, false);
+	return probe->baked_cubemap.is_valid();
+}
+
 void LightStorage::reflection_probe_set_intensity(RID p_probe, float p_intensity) {
 	ReflectionProbe *reflection_probe = reflection_probe_owner.get_or_null(p_probe);
 	ERR_FAIL_NULL(reflection_probe);
@@ -643,7 +658,7 @@ RSE::ReflectionProbeUpdateMode LightStorage::reflection_probe_get_update_mode(RI
 	const ReflectionProbe *reflection_probe = reflection_probe_owner.get_or_null(p_probe);
 	ERR_FAIL_NULL_V(reflection_probe, RSE::REFLECTION_PROBE_UPDATE_ONCE);
 
-	return reflection_probe->update_mode;
+	return reflection_probe->baked_cubemap.is_valid() ? RSE::REFLECTION_PROBE_UPDATE_ONCE : reflection_probe->update_mode;
 }
 
 uint32_t LightStorage::reflection_probe_get_cull_mask(RID p_probe) const {
@@ -847,11 +862,10 @@ bool LightStorage::reflection_probe_instance_needs_redraw(RID p_instance) {
 		return true;
 	}
 
-	if (reflection_probe_get_update_mode(rpi->probe) == RSE::REFLECTION_PROBE_UPDATE_ALWAYS) {
-		return true;
-	}
-
-	return rpi->atlas_index == -1;
+	const ReflectionProbe *probe = reflection_probe_owner.get_or_null(rpi->probe);
+	ERR_FAIL_NULL_V(probe, false);
+	return rpi->atlas_index == -1 || rpi->cubemap_version != probe->cubemap_version ||
+			(probe->baked_cubemap.is_null() && probe->update_mode == RSE::REFLECTION_PROBE_UPDATE_ALWAYS);
 }
 
 bool LightStorage::reflection_probe_instance_has_reflection(RID p_instance) {
@@ -1043,6 +1057,30 @@ bool LightStorage::reflection_probe_instance_begin_render(RID p_instance, RID p_
 }
 
 bool LightStorage::reflection_probe_instance_end_render(RID p_instance, RID p_reflection_atlas) {
+	ReflectionProbeInstance *rpi = reflection_probe_instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL_V(rpi, false);
+	const ReflectionProbe *probe = reflection_probe_owner.get_or_null(rpi->probe);
+	ERR_FAIL_NULL_V(probe, false);
+	rpi->cubemap_version = probe->cubemap_version;
+	if (probe->baked_cubemap.is_valid()) {
+		const ReflectionAtlas *atlas = reflection_atlas_owner.get_or_null(p_reflection_atlas);
+		ERR_FAIL_NULL_V(atlas, false);
+		ERR_FAIL_INDEX_V(rpi->atlas_index, atlas->reflections.size(), false);
+		const ReflectionAtlas::Reflection &reflection = atlas->reflections[rpi->atlas_index];
+		Texture *source = TextureStorage::get_singleton()->get_texture(probe->baked_cubemap);
+		ERR_FAIL_NULL_V(source, false);
+		const Image::Format format = source->real_format;
+		const bool linear = (format >= Image::FORMAT_RF && format <= Image::FORMAT_RGBE9995) ||
+				format == Image::FORMAT_BPTC_RGBF || format == Image::FORMAT_BPTC_RGBFU ||
+				format == Image::FORMAT_ASTC_4x4_HDR || format == Image::FORMAT_ASTC_6x6_HDR || format == Image::FORMAT_ASTC_8x8_HDR;
+		// Copy into the native sRGB capture texture. Only the atlas copy may have
+		// mipmaps generated; the source may be immutable or used by other materials.
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, source->tex_id);
+		source->gl_set_filter(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR);
+		CubemapFilter::get_singleton()->filter_radiance(source->tex_id, reflection.color, reflection.fbos[6], atlas->size, atlas->mipmap_count, 0,
+				linear ? CubemapFilter::SOURCE_LINEAR : CubemapFilter::SOURCE_SRGB);
+	}
 	return true;
 }
 

@@ -27,7 +27,7 @@ layout(set = 0, binding = 0) uniform samplerCube source_cube;
 
 layout(push_constant, std430) uniform Params {
 	float border_size;
-	uint pad1;
+	float color_scale;
 	uint pad2;
 	uint pad3;
 }
@@ -35,5 +35,5 @@ params;
 
 void main() {
 	vec3 dir = oct_to_vec3_with_border(uv_interp * 0.5 + 0.5, params.border_size);
-	frag_color = vec4(texture(source_cube, dir).rgb, 1.0);
+	frag_color = vec4(texture(source_cube, dir).rgb * params.color_scale, 1.0);
 }

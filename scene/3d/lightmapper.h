@@ -138,6 +138,7 @@ public:
 		BAKE_ERROR_ATLAS_TOO_SMALL,
 		BAKE_ERROR_USER_ABORTED,
 		BAKE_ERROR_TEXTURE_EXCEEDS_DEVICE_LIMIT,
+		BAKE_ERROR_INTERNAL,
 	};
 
 	enum BakeQuality {
@@ -152,6 +153,7 @@ public:
 	static CreateFunc create_custom;
 	static CreateFunc create_gpu;
 	static CreateFunc create_cpu;
+	static CreateFunc create_cycles;
 
 protected:
 public:

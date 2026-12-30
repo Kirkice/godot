@@ -245,13 +245,12 @@ void LightmapGIData::set_capture_data(const AABB &p_bounds, bool p_interior, con
 		ERR_FAIL_COND((p_tetrahedra.size() % 4) != 0);
 		ERR_FAIL_COND((p_bsp_tree.size() % 6) != 0);
 		RS::get_singleton()->lightmap_set_probe_capture_data(lightmap, p_points, p_point_sh, p_tetrahedra, p_bsp_tree);
-		RS::get_singleton()->lightmap_set_probe_bounds(lightmap, p_bounds);
-		RS::get_singleton()->lightmap_set_probe_interior(lightmap, p_interior);
 	} else {
 		RS::get_singleton()->lightmap_set_probe_capture_data(lightmap, PackedVector3Array(), PackedColorArray(), PackedInt32Array(), PackedInt32Array());
-		RS::get_singleton()->lightmap_set_probe_bounds(lightmap, AABB());
-		RS::get_singleton()->lightmap_set_probe_interior(lightmap, false);
 	}
+	// The renderer also culls static lightmap textures using these bounds.
+	RS::get_singleton()->lightmap_set_probe_bounds(lightmap, p_bounds);
+	RS::get_singleton()->lightmap_set_probe_interior(lightmap, p_interior);
 	RS::get_singleton()->lightmap_set_baked_exposure_normalization(lightmap, p_baked_exposure);
 	baked_exposure = p_baked_exposure;
 	lightprobe_hash = p_lightprobe_hash;
@@ -841,6 +840,10 @@ LightmapGI::BakeError LightmapGI::_save_and_reimport_atlas_textures(const Ref<Li
 
 	for (int i = 0; i < images.size(); i++) {
 		images.set(i, p_is_shadowmask ? p_lightmapper->get_shadowmask_texture(i) : p_lightmapper->get_bake_texture(i));
+		if (supersampling_enabled) {
+			// A stacked resize would blend unrelated SH coefficients and atlas pages.
+			images[i]->resize(images[i]->get_width() / supersampling_factor, images[i]->get_height() / supersampling_factor, Image::INTERPOLATE_TRILINEAR);
+		}
 	}
 
 	const int slice_count = images.size();
@@ -886,10 +889,6 @@ LightmapGI::BakeError LightmapGI::_save_and_reimport_atlas_textures(const Ref<Li
 		config->set_value("params", "slices/vertical", texture_slice_count);
 
 		config->save(config_path);
-
-		if (supersampling_enabled) {
-			texture_image->resize(texture_image->get_width() / supersampling_factor, texture_image->get_height() / supersampling_factor, Image::INTERPOLATE_TRILINEAR);
-		}
 
 		// Save the file.
 		Error save_err;
@@ -1062,7 +1061,36 @@ void LightmapGI::_build_area_light_texture_atlas(const Vector<LightmapGI::Lights
 	}
 }
 
+static bool _has_textured_area_light(const Node *p_node) {
+	const AreaLight3D *area = Object::cast_to<AreaLight3D>(p_node);
+	if (area && area->get_bake_mode() != Light3D::BAKE_DISABLED && area->get_area_texture().is_valid()) {
+		return true;
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		const Node *child = p_node->get_child(i);
+		// Match the bake traversal, excluding editor helpers and their descendants.
+		if (child->get_owner() && _has_textured_area_light(child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+String LightmapGI::get_bake_configuration_error(const Node *p_from_node) const {
+	if (bake_backend != BAKE_BACKEND_CYCLES) {
+		return String();
+	}
+
+	if (p_from_node && _has_textured_area_light(p_from_node)) {
+		return RTR("Cycles lightmaps do not support textured area lights. Remove the area texture or choose Native.");
+	}
+	return String();
+}
+
 LightmapGI::BakeError LightmapGI::bake(Node *p_from_node, String p_image_data_path, Lightmapper::BakeStepFunc p_bake_step, void *p_bake_userdata) {
+	Node *bake_root = p_from_node ? p_from_node : get_parent();
+	const String configuration_error = get_bake_configuration_error(bake_root);
+	ERR_FAIL_COND_V_MSG(!configuration_error.is_empty(), BAKE_ERROR_UNSUPPORTED_CONFIGURATION, configuration_error);
 	if (p_image_data_path.is_empty()) {
 		if (get_light_data().is_null()) {
 			return BAKE_ERROR_NO_SAVE_PATH;
@@ -1074,7 +1102,13 @@ LightmapGI::BakeError LightmapGI::bake(Node *p_from_node, String p_image_data_pa
 		}
 	}
 
-	Ref<Lightmapper> lightmapper = Lightmapper::create();
+	Ref<Lightmapper> lightmapper;
+	if (bake_backend == BAKE_BACKEND_CYCLES) {
+		ERR_FAIL_NULL_V_MSG(Lightmapper::create_cycles, BAKE_ERROR_NO_LIGHTMAPPER, "Cycles is unavailable. Set Bake Backend to Native or use a build with Cycles enabled.");
+		lightmapper = Lightmapper::create_cycles();
+	} else {
+		lightmapper = Lightmapper::create();
+	}
 	ERR_FAIL_COND_V(lightmapper.is_null(), BAKE_ERROR_NO_LIGHTMAPPER);
 
 	BakeStepUD bsud;
@@ -1093,7 +1127,10 @@ LightmapGI::BakeError LightmapGI::bake(Node *p_from_node, String p_image_data_pa
 	AABB bounds;
 	{
 		Vector<MeshesFound> meshes_found;
-		_find_meshes_and_lights(p_from_node ? p_from_node : get_parent(), meshes_found, lights_found, probes_found);
+		if (!bake_root) {
+			return BAKE_ERROR_NO_SCENE_ROOT;
+		}
+		_find_meshes_and_lights(bake_root, meshes_found, lights_found, probes_found);
 
 		if (meshes_found.is_empty()) {
 			return BAKE_ERROR_NO_MESHES;
@@ -1265,7 +1302,6 @@ LightmapGI::BakeError LightmapGI::bake(Node *p_from_node, String p_image_data_pa
 	bounds.grow_by(bounds.size.length() * 0.001);
 
 	if (gen_probes == GENERATE_PROBES_DISABLED) {
-		// generate 8 probes on bound endpoints
 		for (int i = 0; i < 8; i++) {
 			probes_found.push_back(bounds.get_endpoint(i));
 		}
@@ -1494,6 +1530,8 @@ LightmapGI::BakeError LightmapGI::bake(Node *p_from_node, String p_image_data_pa
 		return BAKE_ERROR_USER_ABORTED;
 	} else if (bake_err == Lightmapper::BAKE_ERROR_TEXTURE_EXCEEDS_DEVICE_LIMIT) {
 		return BAKE_ERROR_TEXTURE_EXCEEDS_DEVICE_LIMIT;
+	} else if (bake_err == Lightmapper::BAKE_ERROR_INTERNAL) {
+		return BAKE_ERROR_INTERNAL;
 	}
 
 	// POSTBAKE: Save Textures.
@@ -1574,8 +1612,11 @@ LightmapGI::BakeError LightmapGI::bake(Node *p_from_node, String p_image_data_pa
 		}
 	}
 
-	// If the probe hash doesn't match, build the BSP tree from scratch.
-	if (bake_probe_hash != gi_data->get_lightprobe_hash()) {
+	if (probe_count == 0) {
+		// Clear any probe data from an earlier bake while preserving exposure.
+		gi_data->set_capture_data(bounds, interior, {}, {}, {}, {}, exposure_normalization, 0);
+	} else if (bake_probe_hash != gi_data->get_lightprobe_hash()) {
+		// If the probe hash doesn't match, build the BSP tree from scratch.
 		// Obtain solved simplices.
 		if (p_bake_step) {
 			p_bake_step(0.8, RTR("Generating Probe Volumes"), p_bake_userdata, true);
@@ -1819,6 +1860,20 @@ Ref<LightmapGIData> LightmapGI::get_light_data() const {
 	return light_data;
 }
 
+void LightmapGI::set_bake_backend(BakeBackend p_backend) {
+	ERR_FAIL_COND(p_backend != BAKE_BACKEND_NATIVE && p_backend != BAKE_BACKEND_CYCLES);
+	if (bake_backend == p_backend) {
+		return;
+	}
+	bake_backend = p_backend;
+	notify_property_list_changed();
+	update_configuration_warnings();
+}
+
+LightmapGI::BakeBackend LightmapGI::get_bake_backend() const {
+	return bake_backend;
+}
+
 void LightmapGI::set_bake_quality(BakeQuality p_quality) {
 	bake_quality = p_quality;
 }
@@ -1858,6 +1913,7 @@ int LightmapGI::get_denoiser_range() const {
 
 void LightmapGI::set_directional(bool p_enable) {
 	directional = p_enable;
+	update_configuration_warnings();
 
 	notify_property_list_changed();
 }
@@ -1996,6 +2052,7 @@ float LightmapGI::get_supersampling_factor() const {
 
 void LightmapGI::set_generate_probes(GenerateProbes p_generate_probes) {
 	gen_probes = p_generate_probes;
+	update_configuration_warnings();
 }
 
 LightmapGI::GenerateProbes LightmapGI::get_generate_probes() const {
@@ -2025,6 +2082,16 @@ void LightmapGI::set_specular_intensity(float p_strength) {
 PackedStringArray LightmapGI::get_configuration_warnings() const {
 	PackedStringArray warnings = VisualInstance3D::get_configuration_warnings();
 
+	if (bake_backend == BAKE_BACKEND_CYCLES) {
+		if (!Lightmapper::create_cycles) {
+			warnings.push_back(RTR("Cycles is unavailable. Set Bake Backend to Native or use a build with Cycles enabled."));
+		}
+		const String configuration_error = get_bake_configuration_error(get_owner() ? get_parent() : this);
+		if (!configuration_error.is_empty()) {
+			warnings.push_back(configuration_error);
+		}
+	}
+
 #ifdef MODULE_LIGHTMAPPER_RD_ENABLED
 	if (!DisplayServer::get_singleton()->can_create_rendering_device()) {
 		warnings.push_back(vformat(RTR("Lightmaps can only be baked from a GPU that supports the RenderingDevice backends.\nYour GPU (%s) does not support RenderingDevice, as it does not support Vulkan, Direct3D 12, or Metal.\nLightmap baking will not be available on this device, although rendering existing baked lightmaps will work."), RenderingServer::get_singleton()->get_video_adapter_name()));
@@ -2046,6 +2113,11 @@ PackedStringArray LightmapGI::get_configuration_warnings() const {
 
 void LightmapGI::_validate_property(PropertyInfo &p_property) const {
 	if (!Engine::get_singleton()->is_editor_hint()) {
+		return;
+	}
+	if (bake_backend == BAKE_BACKEND_CYCLES && (p_property.name == "bias" || p_property.name == "use_texture_for_bounces")) {
+		// Cycles traces secondary rays and offsets intersections internally.
+		p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		return;
 	}
 	if (p_property.name == "supersampling_factor") {
@@ -2083,6 +2155,9 @@ void LightmapGI::_validate_property(PropertyInfo &p_property) const {
 void LightmapGI::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_light_data", "data"), &LightmapGI::set_light_data);
 	ClassDB::bind_method(D_METHOD("get_light_data"), &LightmapGI::get_light_data);
+
+	ClassDB::bind_method(D_METHOD("set_bake_backend", "backend"), &LightmapGI::set_bake_backend);
+	ClassDB::bind_method(D_METHOD("get_bake_backend"), &LightmapGI::get_bake_backend);
 
 	ClassDB::bind_method(D_METHOD("set_bake_quality", "bake_quality"), &LightmapGI::set_bake_quality);
 	ClassDB::bind_method(D_METHOD("get_bake_quality"), &LightmapGI::get_bake_quality);
@@ -2152,6 +2227,7 @@ void LightmapGI::_bind_methods() {
 
 	//	ClassDB::bind_method(D_METHOD("bake", "from_node"), &LightmapGI::bake, DEFVAL(Variant()));
 
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "bake_backend", PROPERTY_HINT_ENUM, "Native,Cycles"), "set_bake_backend", "get_bake_backend");
 	ADD_GROUP("Tweaks", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "quality", PROPERTY_HINT_ENUM, "Low,Medium,High,Ultra"), "set_bake_quality", "get_bake_quality");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "supersampling"), "set_supersampling_enabled", "is_supersampling_enabled");
@@ -2181,6 +2257,9 @@ void LightmapGI::_bind_methods() {
 	ADD_GROUP("Data", "");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "light_data", PROPERTY_HINT_RESOURCE_TYPE, LightmapGIData::get_class_static()), "set_light_data", "get_light_data");
 
+	BIND_ENUM_CONSTANT(BAKE_BACKEND_NATIVE);
+	BIND_ENUM_CONSTANT(BAKE_BACKEND_CYCLES);
+
 	BIND_ENUM_CONSTANT(BAKE_QUALITY_LOW);
 	BIND_ENUM_CONSTANT(BAKE_QUALITY_MEDIUM);
 	BIND_ENUM_CONSTANT(BAKE_QUALITY_HIGH);
@@ -2205,6 +2284,8 @@ void LightmapGI::_bind_methods() {
 	BIND_ENUM_CONSTANT(BAKE_ERROR_LIGHTMAP_TOO_SMALL);
 	BIND_ENUM_CONSTANT(BAKE_ERROR_ATLAS_TOO_SMALL);
 	BIND_ENUM_CONSTANT(BAKE_ERROR_TEXTURE_EXCEEDS_DEVICE_LIMIT);
+	BIND_ENUM_CONSTANT(BAKE_ERROR_UNSUPPORTED_CONFIGURATION);
+	BIND_ENUM_CONSTANT(BAKE_ERROR_INTERNAL);
 
 	BIND_ENUM_CONSTANT(ENVIRONMENT_MODE_DISABLED);
 	BIND_ENUM_CONSTANT(ENVIRONMENT_MODE_SCENE);

@@ -31,8 +31,11 @@
 #include "reflection_probe.h"
 
 #include "core/config/engine.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "scene/resources/image_texture.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 void ReflectionProbe::set_intensity(float p_intensity) {
 	intensity = p_intensity;
@@ -197,6 +200,25 @@ ReflectionProbe::UpdateMode ReflectionProbe::get_update_mode() const {
 	return update_mode;
 }
 
+static void _set_probe_baked_cubemap(RID p_probe, RID p_cubemap) {
+	RSG::light_storage->reflection_probe_set_baked_cubemap(p_probe, p_cubemap);
+}
+
+void ReflectionProbe::set_baked_cubemap(const Ref<Cubemap> &p_cubemap) {
+	// Queue only RIDs, before releasing the previous texture. Reassigning the
+	// same resource also refreshes the atlas after in-place layer updates.
+	RID texture;
+	if (p_cubemap.is_valid() && p_cubemap->get_layers() == 6 && p_cubemap->get_width() == p_cubemap->get_height()) {
+		texture = p_cubemap->get_rid();
+	}
+	RS::get_singleton()->call_on_render_thread(callable_mp_static(&_set_probe_baked_cubemap).bind(get_base(), texture));
+	baked_cubemap = p_cubemap;
+}
+
+Ref<Cubemap> ReflectionProbe::get_baked_cubemap() const {
+	return baked_cubemap;
+}
+
 AABB ReflectionProbe::get_aabb() const {
 	AABB aabb;
 	aabb.position = -size / 2;
@@ -261,7 +283,11 @@ void ReflectionProbe::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_update_mode", "mode"), &ReflectionProbe::set_update_mode);
 	ClassDB::bind_method(D_METHOD("get_update_mode"), &ReflectionProbe::get_update_mode);
 
+	ClassDB::bind_method(D_METHOD("set_baked_cubemap", "cubemap"), &ReflectionProbe::set_baked_cubemap);
+	ClassDB::bind_method(D_METHOD("get_baked_cubemap"), &ReflectionProbe::get_baked_cubemap);
+
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "update_mode", PROPERTY_HINT_ENUM, "Once (Fast),Always (Slow)"), "set_update_mode", "get_update_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "baked_cubemap", PROPERTY_HINT_RESOURCE_TYPE, "Cubemap"), "set_baked_cubemap", "get_baked_cubemap");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "intensity", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_intensity", "get_intensity");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "blend_distance", PROPERTY_HINT_RANGE, "0,8,0.01,or_greater,suffix:m"), "set_blend_distance", "get_blend_distance");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_distance", PROPERTY_HINT_RANGE, "0,16384,0.1,or_greater,exp,suffix:m"), "set_max_distance", "get_max_distance");

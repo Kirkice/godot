@@ -117,6 +117,8 @@ struct LightInstance {
 /* REFLECTION PROBE */
 
 struct ReflectionProbe {
+	RID baked_cubemap;
+	uint64_t cubemap_version = 0;
 	RSE::ReflectionProbeUpdateMode update_mode = RSE::REFLECTION_PROBE_UPDATE_ONCE;
 	float intensity = 1.0;
 	float blend_distance = 1.0;
@@ -161,6 +163,7 @@ struct ReflectionAtlas {
 /* REFLECTION PROBE INSTANCE */
 
 struct ReflectionProbeInstance {
+	uint64_t cubemap_version = 0;
 	RID probe;
 	int atlas_index = -1;
 	RID atlas;
@@ -656,6 +659,8 @@ public:
 	virtual void reflection_probe_free(RID p_rid) override;
 
 	virtual void reflection_probe_set_update_mode(RID p_probe, RSE::ReflectionProbeUpdateMode p_mode) override;
+	virtual void reflection_probe_set_baked_cubemap(RID p_probe, RID p_cubemap) override;
+	virtual bool reflection_probe_has_baked_cubemap(RID p_probe) const override;
 	virtual void reflection_probe_set_intensity(RID p_probe, float p_intensity) override;
 	virtual void reflection_probe_set_blend_distance(RID p_probe, float p_blend_distance) override;
 	virtual void reflection_probe_set_ambient_mode(RID p_probe, RSE::ReflectionProbeAmbientMode p_mode) override;

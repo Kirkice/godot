@@ -1304,6 +1304,22 @@ void LightStorage::reflection_probe_set_update_mode(RID p_probe, RSE::Reflection
 	reflection_probe->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_REFLECTION_PROBE);
 }
 
+void LightStorage::reflection_probe_set_baked_cubemap(RID p_probe, RID p_cubemap) {
+	ReflectionProbe *probe = reflection_probe_owner.get_or_null(p_probe);
+	ERR_FAIL_NULL(probe);
+
+	probe->baked_cubemap = p_cubemap;
+	probe->cubemap_version++;
+	probe->baked_exposure = 1.0f;
+	probe->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_REFLECTION_PROBE);
+}
+
+bool LightStorage::reflection_probe_has_baked_cubemap(RID p_probe) const {
+	const ReflectionProbe *probe = reflection_probe_owner.get_or_null(p_probe);
+	ERR_FAIL_NULL_V(probe, false);
+	return probe->baked_cubemap.is_valid();
+}
+
 void LightStorage::reflection_probe_set_intensity(RID p_probe, float p_intensity) {
 	ReflectionProbe *reflection_probe = reflection_probe_owner.get_or_null(p_probe);
 	ERR_FAIL_NULL(reflection_probe);
@@ -1441,7 +1457,7 @@ RSE::ReflectionProbeUpdateMode LightStorage::reflection_probe_get_update_mode(RI
 	const ReflectionProbe *reflection_probe = reflection_probe_owner.get_or_null(p_probe);
 	ERR_FAIL_NULL_V(reflection_probe, RSE::REFLECTION_PROBE_UPDATE_ALWAYS);
 
-	return reflection_probe->update_mode;
+	return reflection_probe->baked_cubemap.is_valid() ? RSE::REFLECTION_PROBE_UPDATE_ONCE : reflection_probe->update_mode;
 }
 
 uint32_t LightStorage::reflection_probe_get_cull_mask(RID p_probe) const {
@@ -1702,11 +1718,10 @@ bool LightStorage::reflection_probe_instance_needs_redraw(RID p_instance) {
 		return true;
 	}
 
-	if (LightStorage::get_singleton()->reflection_probe_get_update_mode(rpi->probe) == RSE::REFLECTION_PROBE_UPDATE_ALWAYS) {
-		return true;
-	}
-
-	return rpi->atlas_index == -1;
+	const ReflectionProbe *probe = reflection_probe_owner.get_or_null(rpi->probe);
+	ERR_FAIL_NULL_V(probe, false);
+	return rpi->atlas_index == -1 || rpi->cubemap_version != probe->cubemap_version ||
+			(probe->baked_cubemap.is_null() && probe->update_mode == RSE::REFLECTION_PROBE_UPDATE_ALWAYS);
 }
 
 bool LightStorage::reflection_probe_instance_has_reflection(RID p_instance) {
@@ -1726,6 +1741,14 @@ bool LightStorage::reflection_probe_instance_begin_render(RID p_instance, RID p_
 
 	ReflectionProbeInstance *rpi = reflection_probe_instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL_V(rpi, false);
+
+	const ReflectionProbe *probe = reflection_probe_owner.get_or_null(rpi->probe);
+	ERR_FAIL_NULL_V(probe, false);
+	// Moving a baked probe changes its projection, not the radiance in local space.
+	if (probe->baked_cubemap.is_valid() && rpi->atlas_index >= 0 && rpi->cubemap_version == probe->cubemap_version) {
+		rpi->dirty = false;
+		return false;
+	}
 
 	if (atlas->render_buffers.is_null()) {
 		atlas->render_buffers.instantiate();
@@ -1832,10 +1855,13 @@ bool LightStorage::reflection_probe_instance_begin_render(RID p_instance, RID p_
 		}
 	}
 
-	if (rpi->atlas_index != -1) { // should we fail if this is still -1 ?
-		atlas->reflections.write[rpi->atlas_index].owner = p_instance;
+	if (rpi->atlas_index == -1) {
+		RD::get_singleton()->draw_command_end_label();
+		return false;
 	}
 
+	atlas->reflections.write[rpi->atlas_index].owner = p_instance;
+	rpi->cubemap_version = probe->cubemap_version;
 	rpi->atlas = p_reflection_atlas;
 	rpi->rendering = true;
 	rpi->dirty = false;
@@ -1856,8 +1882,21 @@ bool LightStorage::reflection_probe_instance_end_render(RID p_instance, RID p_re
 	ReflectionProbeInstance *rpi = reflection_probe_instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL_V(rpi, false);
 
+	const ReflectionProbe *probe = reflection_probe_owner.get_or_null(rpi->probe);
+	ERR_FAIL_NULL_V(probe, false);
+	RID source = atlas->color_buffer;
+	float color_scale = 1.0f;
+	if (probe->baked_cubemap.is_valid()) {
+		// The cube sampler resizes the faces and decodes sRGB when a view exists.
+		source = TextureStorage::get_singleton()->texture_get_rd_texture(probe->baked_cubemap, true);
+		// Mobile stores the [0, 2] radiance range in UNORM and doubles it on lookup.
+		if (get_reflection_probe_color_format() == RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32) {
+			color_scale = 0.5f;
+		}
+	}
+
 	RD::get_singleton()->draw_command_begin_label("Convert reflection probe to octahedral");
-	copy_effects->copy_cubemap_to_octmap(atlas->color_buffer, atlas->reflections.write[rpi->atlas_index].data.layers[0].mipmaps[0].framebuffer, atlas->uv_border_size);
+	copy_effects->copy_cubemap_to_octmap(source, atlas->reflections.write[rpi->atlas_index].data.layers[0].mipmaps[0].framebuffer, atlas->uv_border_size, color_scale);
 	RD::get_singleton()->draw_command_end_label();
 
 	return true;

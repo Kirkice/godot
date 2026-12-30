@@ -291,7 +291,8 @@ void RendererSceneCull::_instance_pair(Instance *p_A, Instance *p_B) {
 		InstanceLightmapData *lightmap_data = static_cast<InstanceLightmapData *>(B->base_data);
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(A->base_data);
 
-		if (A->dynamic_gi) {
+		// An atlas without probes must not override dynamic objects' ambient light.
+		if (A->dynamic_gi && !RSG::light_storage->lightmap_get_probe_capture_points(B->base).is_empty()) {
 			geom->lightmap_captures.insert(B);
 			lightmap_data->geometries.insert(A);
 
@@ -420,9 +421,7 @@ void RendererSceneCull::_instance_unpair(Instance *p_A, Instance *p_B) {
 	} else if (B->base_type == RSE::INSTANCE_LIGHTMAP && ((1 << A->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
 		InstanceLightmapData *lightmap_data = static_cast<InstanceLightmapData *>(B->base_data);
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(A->base_data);
-		if (A->dynamic_gi) {
-			geom->lightmap_captures.erase(B);
-
+		if (geom->lightmap_captures.erase(B)) {
 			if (geom->lightmap_captures.is_empty() && A->scenario && A->array_index >= 0) {
 				InstanceData &idata = A->scenario->instance_data[A->array_index];
 				idata.flags &= ~InstanceData::FLAG_LIGHTMAP_CAPTURE;
@@ -3935,6 +3934,11 @@ bool RendererSceneCull::_render_reflection_probe_step(Instance *p_instance, int 
 	if (p_step == 0) {
 		if (!RSG::light_storage->reflection_probe_instance_begin_render(reflection_probe->instance, scenario->reflection_atlas)) {
 			return true; // All full, no atlas entry to render to.
+		}
+		if (RSG::light_storage->reflection_probe_has_baked_cubemap(p_instance->base)) {
+			// Supply the baked faces directly to the normal atlas conversion and GGX filter.
+			RSG::light_storage->reflection_probe_instance_end_render(reflection_probe->instance, scenario->reflection_atlas);
+			return false;
 		}
 	} else if (!RSG::light_storage->reflection_probe_has_atlas_index(reflection_probe->instance)) {
 		// We don't have an atlas to render to, just round off.

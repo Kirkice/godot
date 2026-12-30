@@ -3,6 +3,7 @@
 
 mode_default =
 mode_copy = #define MODE_DIRECT_WRITE
+mode_copy_linear = #define MODE_COPY_LINEAR
 
 #[specializations]
 
@@ -30,7 +31,7 @@ uniform samplerCube source_cube; //texunit:0
 
 uniform int face_id;
 
-#ifndef MODE_DIRECT_WRITE
+#if !defined(MODE_DIRECT_WRITE) && !defined(MODE_COPY_LINEAR)
 uniform uint sample_count;
 uniform vec4 sample_directions_mip[MAX_SAMPLE_COUNT];
 uniform float weight;
@@ -96,7 +97,9 @@ void main() {
 	vec2 uv = uv_interp;
 	vec3 N = texelCoordToVec(uv, face_id);
 
-#ifdef MODE_DIRECT_WRITE
+#ifdef MODE_COPY_LINEAR
+	frag_color = vec4(linear_to_srgb(max(textureLod(source_cube, N, 0.0).rgb, vec3(0.0))), 1.0);
+#elif defined(MODE_DIRECT_WRITE)
 	frag_color = vec4(textureLod(source_cube, N, 0.0).rgb, 1.0);
 #else
 

@@ -51,6 +51,7 @@ Ref<LightmapRaycaster> LightmapRaycaster::create() {
 Lightmapper::CreateFunc Lightmapper::create_custom = nullptr;
 Lightmapper::CreateFunc Lightmapper::create_gpu = nullptr;
 Lightmapper::CreateFunc Lightmapper::create_cpu = nullptr;
+Lightmapper::CreateFunc Lightmapper::create_cycles = nullptr;
 
 Ref<Lightmapper> Lightmapper::create() {
 	Ref<Lightmapper> lm;

@@ -34,12 +34,11 @@
 
 struct EditorProgress;
 class EditorFileDialog;
-class LightmapGI;
 
 class LightmapGIEditorPlugin : public EditorPlugin {
 	GDCLASS(LightmapGIEditorPlugin, EditorPlugin);
 
-	LightmapGI *lightmap = nullptr;
+	ObjectID lightmap_id;
 
 	Button *bake = nullptr;
 
@@ -48,6 +47,7 @@ class LightmapGIEditorPlugin : public EditorPlugin {
 	static bool bake_func_step(float p_progress, const String &p_description, void *, bool p_refresh);
 	static void bake_func_end(uint64_t p_time_started);
 
+	void _update_bake_button();
 	void _bake_select_file(const String &p_file);
 	void _bake();
 

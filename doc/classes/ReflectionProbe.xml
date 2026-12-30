@@ -23,6 +23,10 @@
 		<member name="ambient_mode" type="int" setter="set_ambient_mode" getter="get_ambient_mode" enum="ReflectionProbe.AmbientMode" default="1">
 			The ambient color to use within the [ReflectionProbe]'s box defined by its [member size]. The ambient color will smoothly blend with other [ReflectionProbe]s and the rest of the scene (outside the [ReflectionProbe]'s box defined by its [member size]).
 		</member>
+		<member name="baked_cubemap" type="Cubemap" setter="set_baked_cubemap" getter="get_baked_cubemap">
+			An optional precomputed reflection in the probe's local space. A cubemap with six square faces replaces scene capture regardless of [member update_mode]. The renderer resizes it to the reflection atlas and filters it for different material roughnesses. For best results, use a linear HDR cubemap. Compatibility converts it to the same limited sRGB range used for scene capture.
+			Clear this property to resume scene capture. If you update the cubemap's layers in place, assign it again to refresh the reflection.
+		</member>
 		<member name="blend_distance" type="float" setter="set_blend_distance" getter="get_blend_distance" default="1.0">
 			Defines the distance in meters over which a probe blends into the scene.
 		</member>

@@ -59,7 +59,8 @@ public:
 	CubemapFilter();
 	~CubemapFilter();
 
-	void filter_radiance(GLuint p_source_cubemap, GLuint p_dest_cubemap, GLuint p_dest_framebuffer, int p_source_size, int p_mipmap_count, int p_layer);
+	enum Source { SOURCE_CAPTURE, SOURCE_LINEAR, SOURCE_SRGB };
+	void filter_radiance(GLuint p_source_cubemap, GLuint p_dest_cubemap, GLuint p_dest_framebuffer, int p_source_size, int p_mipmap_count, int p_layer, Source p_source = SOURCE_CAPTURE);
 };
 
 } //namespace GLES3

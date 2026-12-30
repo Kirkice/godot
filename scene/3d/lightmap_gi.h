@@ -151,6 +151,11 @@ class LightmapGI : public VisualInstance3D {
 	GDCLASS(LightmapGI, VisualInstance3D);
 
 public:
+	enum BakeBackend {
+		BAKE_BACKEND_NATIVE,
+		BAKE_BACKEND_CYCLES,
+	};
+
 	enum BakeQuality {
 		BAKE_QUALITY_LOW,
 		BAKE_QUALITY_MEDIUM,
@@ -180,6 +185,8 @@ public:
 		BAKE_ERROR_LIGHTMAP_TOO_SMALL,
 		BAKE_ERROR_ATLAS_TOO_SMALL,
 		BAKE_ERROR_TEXTURE_EXCEEDS_DEVICE_LIMIT,
+		BAKE_ERROR_UNSUPPORTED_CONFIGURATION,
+		BAKE_ERROR_INTERNAL,
 	};
 
 	enum EnvironmentMode {
@@ -190,6 +197,7 @@ public:
 	};
 
 private:
+	BakeBackend bake_backend = BAKE_BACKEND_NATIVE;
 	BakeQuality bake_quality = BAKE_QUALITY_MEDIUM;
 	bool use_denoiser = true;
 	float denoiser_strength = 0.1f;
@@ -290,6 +298,9 @@ public:
 	void set_light_data(const Ref<LightmapGIData> &p_data);
 	Ref<LightmapGIData> get_light_data() const;
 
+	void set_bake_backend(BakeBackend p_backend);
+	BakeBackend get_bake_backend() const;
+
 	void set_bake_quality(BakeQuality p_quality);
 	BakeQuality get_bake_quality() const;
 
@@ -358,6 +369,7 @@ public:
 
 	AABB get_aabb() const override;
 
+	String get_bake_configuration_error(const Node *p_from_node) const;
 	BakeError bake(Node *p_from_node, String p_image_data_path = "", Lightmapper::BakeStepFunc p_bake_step = nullptr, void *p_bake_userdata = nullptr);
 
 	virtual PackedStringArray get_configuration_warnings() const override;
@@ -366,6 +378,7 @@ public:
 };
 
 VARIANT_ENUM_CAST(LightmapGIData::ShadowmaskMode);
+VARIANT_ENUM_CAST(LightmapGI::BakeBackend);
 VARIANT_ENUM_CAST(LightmapGI::BakeQuality);
 VARIANT_ENUM_CAST(LightmapGI::GenerateProbes);
 VARIANT_ENUM_CAST(LightmapGI::BakeError);

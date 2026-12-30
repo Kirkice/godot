@@ -45,10 +45,13 @@
 #include "modules/modules_enabled.gen.h" // For lightmapper_rd.
 
 void LightmapGIEditorPlugin::_bake_select_file(const String &p_file) {
+	LightmapGI *lightmap = ObjectDB::get_instance<LightmapGI>(lightmap_id);
 	if (lightmap) {
 		LightmapGI::BakeError err = LightmapGI::BAKE_ERROR_OK;
 		const uint64_t time_started = OS::get_singleton()->get_ticks_msec();
-		if (get_tree()->get_edited_scene_root()) {
+		Node *scene_root = get_tree()->get_edited_scene_root();
+		Node *bake_root = scene_root == lightmap ? lightmap : lightmap->get_parent();
+		if (scene_root) {
 			Ref<LightmapGIData> lightmapGIData = lightmap->get_light_data();
 
 			if (lightmapGIData.is_valid()) {
@@ -75,11 +78,7 @@ void LightmapGIEditorPlugin::_bake_select_file(const String &p_file) {
 			}
 
 			if (err == LightmapGI::BAKE_ERROR_OK) {
-				if (get_tree()->get_edited_scene_root() == lightmap) {
-					err = lightmap->bake(lightmap, p_file, bake_func_step);
-				} else {
-					err = lightmap->bake(lightmap->get_parent(), p_file, bake_func_step);
-				}
+				err = lightmap->bake(bake_root, p_file, bake_func_step);
 			}
 		} else {
 			err = LightmapGI::BAKE_ERROR_NO_SCENE_ROOT;
@@ -88,6 +87,18 @@ void LightmapGIEditorPlugin::_bake_select_file(const String &p_file) {
 		bake_func_end(time_started);
 
 		switch (err) {
+			case LightmapGI::BAKE_ERROR_NO_LIGHTMAPPER: {
+				EditorNode::get_singleton()->show_warning(lightmap->get_bake_backend() == LightmapGI::BAKE_BACKEND_CYCLES ? TTR("Cycles is unavailable. Set Bake Backend to Native or use a build with Cycles enabled.") : TTR("No native lightmapper is available in this build."));
+			} break;
+			case LightmapGI::BAKE_ERROR_UNSUPPORTED_CONFIGURATION: {
+				EditorNode::get_singleton()->show_warning(lightmap->get_bake_configuration_error(bake_root));
+			} break;
+			case LightmapGI::BAKE_ERROR_INTERNAL: {
+				EditorNode::get_singleton()->show_warning(TTR("The lightmap baking backend failed. Check the Output panel for details."));
+			} break;
+			case LightmapGI::BAKE_ERROR_MESHES_INVALID: {
+				EditorNode::get_singleton()->show_warning(TTR("The lightmapper could not process the meshes. Check their geometry and UV2 data."));
+			} break;
 			case LightmapGI::BAKE_ERROR_NO_SAVE_PATH: {
 				String scene_path = lightmap->get_scene_file_path();
 				if (scene_path.is_empty() && lightmap->get_owner()) {
@@ -128,7 +139,7 @@ void LightmapGIEditorPlugin::_bake_select_file(const String &p_file) {
 				EditorNode::get_singleton()->show_warning(TTR("Failed fitting a lightmap image into an atlas. This should never happen and should be reported."));
 			} break;
 			case LightmapGI::BAKE_ERROR_TEXTURE_EXCEEDS_DEVICE_LIMIT: {
-				EditorNode::get_singleton()->show_warning(TTR("The lightmap images exceed the maximum texture size supported by the rendering device used for baking.\nDecrease the supersampling factor or the texel scale, or split the scene into more objects."));
+				EditorNode::get_singleton()->show_warning(lightmap->get_bake_backend() == LightmapGI::BAKE_BACKEND_CYCLES ? TTR("Each mesh must fit one Cycles page including padding (2048 per side for directional lightmaps, 4096 otherwise). Reduce Texel Scale or supersampling, or split the mesh.") : TTR("The lightmap images exceed the maximum texture size supported by the rendering device used for baking.\nDecrease the supersampling factor or the texel scale, or split the scene into more objects."));
 			} break;
 			default: {
 			} break;
@@ -141,12 +152,15 @@ void LightmapGIEditorPlugin::_bake() {
 }
 
 void LightmapGIEditorPlugin::edit(Object *p_object) {
-	LightmapGI *s = Object::cast_to<LightmapGI>(p_object);
-	if (!s) {
-		return;
+	if (LightmapGI *previous = ObjectDB::get_instance<LightmapGI>(lightmap_id)) {
+		previous->disconnect(CoreStringName(property_list_changed), callable_mp(this, &LightmapGIEditorPlugin::_update_bake_button));
 	}
-
-	lightmap = s;
+	LightmapGI *lightmap = Object::cast_to<LightmapGI>(p_object);
+	lightmap_id = lightmap ? lightmap->get_instance_id() : ObjectID();
+	if (lightmap) {
+		lightmap->connect(CoreStringName(property_list_changed), callable_mp(this, &LightmapGIEditorPlugin::_update_bake_button));
+		_update_bake_button();
+	}
 }
 
 bool LightmapGIEditorPlugin::handles(Object *p_object) const {
@@ -189,13 +203,18 @@ void LightmapGIEditorPlugin::_bind_methods() {
 	ClassDB::bind_method("_bake", &LightmapGIEditorPlugin::_bake);
 }
 
-LightmapGIEditorPlugin::LightmapGIEditorPlugin() {
-	bake = memnew(Button);
-	bake->set_theme_type_variation(SceneStringName(FlatButton));
-	// TODO: Rework this as a dedicated toolbar control so we can hook into theme changes and update it
-	// when the editor theme updates.
-	bake->set_button_icon(EditorNode::get_singleton()->get_editor_theme()->get_icon(SNAME("Bake"), EditorStringName(EditorIcons)));
-	bake->set_text(TTR("Bake Lightmaps"));
+void LightmapGIEditorPlugin::_update_bake_button() {
+	LightmapGI *lightmap = ObjectDB::get_instance<LightmapGI>(lightmap_id);
+	ERR_FAIL_NULL(lightmap);
+	bake->set_disabled(false);
+	bake->set_tooltip_text(String());
+	if (lightmap->get_bake_backend() == LightmapGI::BAKE_BACKEND_CYCLES) {
+		if (!Lightmapper::create_cycles) {
+			bake->set_disabled(true);
+			bake->set_tooltip_text(TTR("Cycles is unavailable. Set Bake Backend to Native or use a build with Cycles enabled."));
+		}
+		return;
+	}
 
 #ifdef MODULE_LIGHTMAPPER_RD_ENABLED
 	// Disable lightmap baking if not supported on the current GPU.
@@ -212,11 +231,19 @@ LightmapGIEditorPlugin::LightmapGIEditorPlugin() {
 	bake->set_tooltip_text(TTR("Lightmaps cannot be baked, as the `lightmapper_rd` module was disabled at compile-time."));
 #endif
 #endif // MODULE_LIGHTMAPPER_RD_ENABLED
+}
+
+LightmapGIEditorPlugin::LightmapGIEditorPlugin() {
+	bake = memnew(Button);
+	bake->set_theme_type_variation(SceneStringName(FlatButton));
+	// TODO: Rework this as a dedicated toolbar control so we can hook into theme changes and update it
+	// when the editor theme updates.
+	bake->set_button_icon(EditorNode::get_singleton()->get_editor_theme()->get_icon(SNAME("Bake"), EditorStringName(EditorIcons)));
+	bake->set_text(TTR("Bake Lightmaps"));
 
 	bake->hide();
 	bake->connect(SceneStringName(pressed), Callable(this, "_bake"));
 	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, bake);
-	lightmap = nullptr;
 
 	file_dialog = memnew(EditorFileDialog);
 	file_dialog->set_file_mode(EditorFileDialog::FILE_MODE_SAVE_FILE);

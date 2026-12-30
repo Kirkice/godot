@@ -126,7 +126,7 @@ Vector2 hammersley(uint32_t i, uint32_t N) {
 	return Vector2(float(i) / float(N), radical_inverse_vdC(i));
 }
 
-void CubemapFilter::filter_radiance(GLuint p_source_cubemap, GLuint p_dest_cubemap, GLuint p_dest_framebuffer, int p_source_size, int p_mipmap_count, int p_layer) {
+void CubemapFilter::filter_radiance(GLuint p_source_cubemap, GLuint p_dest_cubemap, GLuint p_dest_framebuffer, int p_source_size, int p_mipmap_count, int p_layer, Source p_source) {
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_CUBE_MAP, p_source_cubemap);
 	glBindFramebuffer(GL_FRAMEBUFFER, p_dest_framebuffer);
@@ -134,9 +134,11 @@ void CubemapFilter::filter_radiance(GLuint p_source_cubemap, GLuint p_dest_cubem
 	CubemapFilterShaderGLES3::ShaderVariant mode = CubemapFilterShaderGLES3::MODE_DEFAULT;
 
 	if (p_layer == 0) {
-		glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+		if (p_source == SOURCE_CAPTURE) {
+			glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+		}
 		// Copy over base layer without filtering.
-		mode = CubemapFilterShaderGLES3::MODE_COPY;
+		mode = p_source == SOURCE_LINEAR ? CubemapFilterShaderGLES3::MODE_COPY_LINEAR : CubemapFilterShaderGLES3::MODE_COPY;
 	}
 
 	int size = p_source_size >> p_layer;

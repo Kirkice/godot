@@ -32,6 +32,8 @@
 
 #include "scene/3d/visual_instance_3d.h"
 
+class Cubemap;
+
 class ReflectionProbe : public VisualInstance3D {
 	GDCLASS(ReflectionProbe, VisualInstance3D);
 
@@ -64,6 +66,7 @@ private:
 	uint32_t cull_mask = (1 << 20) - 1;
 	uint32_t reflection_mask = (1 << 20) - 1;
 	UpdateMode update_mode = UPDATE_ONCE;
+	Ref<Cubemap> baked_cubemap;
 
 protected:
 	static void _bind_methods();
@@ -121,6 +124,9 @@ public:
 
 	void set_update_mode(UpdateMode p_mode);
 	UpdateMode get_update_mode() const;
+
+	void set_baked_cubemap(const Ref<Cubemap> &p_cubemap);
+	Ref<Cubemap> get_baked_cubemap() const;
 
 	virtual AABB get_aabb() const override;
 

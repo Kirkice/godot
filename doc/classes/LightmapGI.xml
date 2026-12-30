@@ -9,13 +9,16 @@
 		[b]Performance:[/b] [LightmapGI] provides the best possible run-time performance for global illumination. It is suitable for low-end hardware including integrated graphics and mobile devices.
 		[b]Note:[/b] Due to how lightmaps work, most properties only have a visible effect once lightmaps are baked again.
 		[b]Note:[/b] Lightmap baking on [CSGShape3D]s and [PrimitiveMesh]es is not supported, as these cannot store UV2 data required for baking.
-		[b]Note:[/b] If no custom lightmappers are installed, [LightmapGI] can only be baked from devices that support the Forward+ or Mobile renderers.
+		[b]Note:[/b] If no custom lightmappers are installed, the native lightmapper requires a device that supports the Forward+ or Mobile renderer.
 		[b]Note:[/b] The [LightmapGI] node only bakes light data for child nodes of its parent. Nodes further up the hierarchy of the scene will not be baked.
 	</description>
 	<tutorials>
 		<link title="Using Lightmap global illumination">$DOCS_URL/tutorials/3d/global_illumination/using_lightmap_gi.html</link>
 	</tutorials>
 	<members>
+		<member name="bake_backend" type="int" setter="set_bake_backend" getter="get_bake_backend" enum="LightmapGI.BakeBackend" default="0">
+			The lightmapper used to bake this node. Changing it does not affect previously baked [LightmapGIData].
+		</member>
 		<member name="bias" type="float" setter="set_bias" getter="get_bias" default="0.0005">
 			The bias to use when computing shadows. Increasing [member bias] can fix shadow acne on the resulting baked lightmap, but can introduce peter-panning (shadows not connecting to their casters). Real-time [Light3D] shadows are not affected by this [member bias] property.
 		</member>
@@ -102,6 +105,14 @@
 		</member>
 	</members>
 	<constants>
+		<constant name="BAKE_BACKEND_NATIVE" value="0" enum="BakeBackend">
+			Uses the default Godot lightmapper or an installed custom lightmapper.
+		</constant>
+		<constant name="BAKE_BACKEND_CYCLES" value="1" enum="BakeBackend">
+			Uses Cycles to bake lightmaps, including [member directional], [LightmapProbe] nodes and generated probes. Shadowmasks use the first [DirectionalLight3D] with [member Light3D.light_bake_mode] set to [constant Light3D.BAKE_DYNAMIC]. Requires an editor with Cycles enabled.
+			Select the rendering device in [member ProjectSettings.rendering/lightmapping/cycles/device] and configure the server executable in the Cycles dock. The game only needs the saved [LightmapGIData], not the server.
+			Meshes are automatically split across atlas pages. Each mesh including padding must fit a page before downsampling (2048 × 2048 for directional lightmaps, 4096 × 4096 otherwise). Cycles traces secondary rays directly and uses its own ray offsets, physical light falloff instead of range cutoffs, and a UV chart-aware filter for [member use_denoiser]. Textured area lights are not supported.
+		</constant>
 		<constant name="BAKE_QUALITY_LOW" value="0" enum="BakeQuality">
 			Low bake quality (fastest bake times). The quality of this preset can be adjusted by changing [member ProjectSettings.rendering/lightmapping/bake_quality/low_quality_ray_count] and [member ProjectSettings.rendering/lightmapping/bake_quality/low_quality_probe_ray_count].
 		</constant>
@@ -115,7 +126,7 @@
 			Highest bake quality (slowest bake times). The quality of this preset can be adjusted by changing [member ProjectSettings.rendering/lightmapping/bake_quality/ultra_quality_ray_count] and [member ProjectSettings.rendering/lightmapping/bake_quality/ultra_quality_probe_ray_count].
 		</constant>
 		<constant name="GENERATE_PROBES_DISABLED" value="0" enum="GenerateProbes">
-			Don't generate additional lightmap probes for lighting dynamic objects. Probes will still be generated on each corner of the LightmapGI's bounds (8 probes total), so that interpolation works correctly when using additional [LightmapProbe] nodes.
+			Don't generate additional lightmap probes for lighting dynamic objects. Both backends still generate a probe at each corner of the LightmapGI's bounds (8 probes total) for interpolation with [LightmapProbe] nodes.
 		</constant>
 		<constant name="GENERATE_PROBES_SUBDIV_4" value="1" enum="GenerateProbes">
 			Lowest level of subdivision (fastest bake times, smallest file sizes).
@@ -167,6 +178,12 @@
 		</constant>
 		<constant name="BAKE_ERROR_TEXTURE_EXCEEDS_DEVICE_LIMIT" value="12" enum="BakeError">
 			Lightmap baking failed as the baking process requires a texture larger than the maximum texture size supported by the rendering device. This can happen when [member supersampling] is enabled with a high [member supersampling_factor].
+		</constant>
+		<constant name="BAKE_ERROR_UNSUPPORTED_CONFIGURATION" value="13" enum="BakeError">
+			The selected [member bake_backend] does not support the current settings or scene.
+		</constant>
+		<constant name="BAKE_ERROR_INTERNAL" value="14" enum="BakeError">
+			The lightmapper failed during baking. See the Output panel for details.
 		</constant>
 		<constant name="ENVIRONMENT_MODE_DISABLED" value="0" enum="EnvironmentMode">
 			Ignore environment lighting when baking lightmaps.
