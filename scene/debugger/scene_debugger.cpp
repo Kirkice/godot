@@ -63,6 +63,9 @@
 
 #ifdef DEBUG_ENABLED
 #include "scene/debugger/runtime_node_select.h"
+#ifdef MCP_BRIDGE_ENABLED
+#include "scene/debugger/mcp_scene_debugger.h"
+#endif
 #endif
 
 #ifndef PHYSICS_2D_DISABLED
@@ -81,11 +84,17 @@ SceneDebugger::SceneDebugger() {
 	RuntimeNodeSelect::singleton = memnew(RuntimeNodeSelect);
 
 	EngineDebugger::register_message_capture("scene", EngineDebugger::Capture(nullptr, SceneDebugger::parse_message));
+#ifdef MCP_BRIDGE_ENABLED
+	MCPSceneDebugger::initialize();
+#endif
 #endif
 }
 
 SceneDebugger::~SceneDebugger() {
 #ifdef DEBUG_ENABLED
+#ifdef MCP_BRIDGE_ENABLED
+	MCPSceneDebugger::deinitialize();
+#endif
 	if (LiveEditor::singleton) {
 		EngineDebugger::unregister_message_capture("scene");
 		memdelete(LiveEditor::singleton);
@@ -709,6 +718,11 @@ Error SceneDebugger::parse_message(void *p_user, const String &p_msg, const Arra
 }
 
 void SceneDebugger::_init_message_handlers() {
+#ifdef MCP_BRIDGE_ENABLED
+	message_handlers["mcp_input"] = MCPSceneDebugger::input;
+	message_handlers["mcp_profile"] = MCPSceneDebugger::profile;
+	message_handlers["mcp_cancel"] = MCPSceneDebugger::cancel;
+#endif
 	message_handlers["setup_scene"] = _msg_setup_scene;
 	message_handlers["setup_game_view"] = _msg_setup_game_view;
 	message_handlers["setup_embedded_shortcuts"] = _msg_setup_embedded_shortcuts;

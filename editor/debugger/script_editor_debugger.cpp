@@ -76,6 +76,10 @@
 #include "servers/debugger/servers_debugger.h"
 #include "servers/display/display_server.h"
 
+#ifdef MCP_BRIDGE_ENABLED
+#include "editor/plugins/mcp/mcp_debug.h"
+#endif
+
 using CameraOverride = EditorDebuggerNode::CameraOverride;
 
 void ScriptEditorDebugger::_put_msg(const String &p_message, const Array &p_data, uint64_t p_thread_id) {
@@ -357,6 +361,9 @@ void ScriptEditorDebugger::_thread_debug_enter(uint64_t p_thread_id) {
 	ERR_FAIL_COND(!threads_debugged.has(p_thread_id));
 	ThreadDebugged &td = threads_debugged[p_thread_id];
 	_set_reason_text(td.error, MESSAGE_ERROR);
+#ifdef MCP_BRIDGE_ENABLED
+	mcp_debug_pause(this, td.error);
+#endif
 	emit_signal(SNAME("breaked"), true, td.can_debug, td.error, td.has_stackdump);
 	_mute_audio_on_break(true);
 	if (!td.error.is_empty() && EDITOR_GET("debugger/auto_switch_to_stack_trace")) {
@@ -555,6 +562,11 @@ void ScriptEditorDebugger::_msg_stack_dump(uint64_t p_thread_id, const Array &p_
 			s->select(0);
 		}
 	}
+#ifdef MCP_BRIDGE_ENABLED
+	if (p_thread_id == debugging_thread_id) {
+		mcp_debug_stack(this, stack_dump_info);
+	}
+#endif
 	emit_signal(SNAME("stack_dump"), stack_dump_info);
 }
 
@@ -601,6 +613,9 @@ void ScriptEditorDebugger::_msg_output(uint64_t p_thread_id, const Array &p_data
 				msg_type = EditorLog::MSG_TYPE_STD;
 			} break;
 		}
+#ifdef MCP_BRIDGE_ENABLED
+		mcp_debug_output(this, output_strings[i], type == RemoteDebugger::MESSAGE_TYPE_ERROR);
+#endif
 		EditorNode::get_log()->add_message(output_strings[i], msg_type);
 		emit_signal(SceneStringName(output), output_strings[i], msg_type);
 	}
@@ -649,6 +664,9 @@ void ScriptEditorDebugger::_msg_error(uint64_t p_thread_id, const Array &p_data)
 	Array time_vals = { oe.hr, oe.min, oe.sec, oe.msec };
 	bool e;
 	String time = String("%d:%02d:%02d:%03d").sprintf(time_vals, &e);
+#ifdef MCP_BRIDGE_ENABLED
+	mcp_debug_error(this, oe, time);
+#endif
 
 	// Rest of the error data.
 	bool source_is_project_file = oe.source_file.begins_with("res://");
@@ -1258,6 +1276,9 @@ void ScriptEditorDebugger::_notification(int p_what) {
 }
 
 void ScriptEditorDebugger::_clear_execution() {
+#ifdef MCP_BRIDGE_ENABLED
+	mcp_debug_pause(this, String());
+#endif
 	TreeItem *ti = stack_dump->get_selected();
 	if (!ti) {
 		return;
@@ -1306,6 +1327,9 @@ void ScriptEditorDebugger::start(Ref<RemoteDebuggerPeer> p_peer) {
 
 	peer = p_peer;
 	ERR_FAIL_COND(p_peer.is_null());
+#ifdef MCP_BRIDGE_ENABLED
+	mcp_debug_start(this);
+#endif
 
 	performance_profiler->reset();
 
@@ -2557,6 +2581,9 @@ Instead, use the monitors tab to obtain more precise VRAM usage.
 }
 
 ScriptEditorDebugger::~ScriptEditorDebugger() {
+#ifdef MCP_BRIDGE_ENABLED
+	mcp_debug_remove(this);
+#endif
 	if (peer.is_valid()) {
 		peer->close();
 		peer.unref();

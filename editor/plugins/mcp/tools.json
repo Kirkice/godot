@@ -1,0 +1,429 @@
+[
+  {
+    "name": "godot.execute",
+    "description": "Run a synchronous GDScript body after local approval (once or 15-minute client trust). root is the active edited scene root or null. Use EditorInterface directly; no wrapper or await. Returns value and output. Unsandboxed. Use EditorInterface.get_editor_undo_redo() to register reversible actions.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {"type": "string", "minLength": 1, "maxLength": 32768, "description": "Example: print(root.name)\\nreturn root.get_child_count()"}
+      }
+    },
+    "x-godot-permission": "editor-code",
+    "x-godot-requires-confirmation": true,
+    "x-godot-risk": "high"
+  },
+  {
+    "name": "godot.look",
+    "description": "Return a fresh PNG as MCP image content. Choose the editor window, 2d or 3d editor viewport, a Camera3D in the open scene, or a running embedded game.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {"type": "string", "enum": ["editor", "2d", "3d", "camera", "game"], "default": "editor"},
+        "camera_path": {"type": "string", "description": "Camera3D node path relative to the active scene for source=camera."},
+        "max_size": {"type": "integer", "minimum": 64, "maximum": 2048, "default": 1024}
+      }
+    },
+    "x-godot-permission": "read-only",
+    "x-godot-requires-confirmation": false,
+    "x-godot-risk": "low"
+  },
+  {
+    "name": "godot.api",
+    "description": "Query the live engine ClassDB. Omit class_name to find classes. Supply class_name for inheritance, typed methods and defaults, properties, signals, enums and constants. Use filter to keep results small.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "class_name": {"type": "string"},
+        "section": {"type": "string", "enum": ["all", "methods", "properties", "signals", "enums", "constants"], "default": "all"},
+        "filter": {"type": "string", "description": "Case-insensitive name substring."},
+        "inherited": {"type": "boolean", "default": false}
+      }
+    },
+    "x-godot-permission": "read-only",
+    "x-godot-requires-confirmation": false,
+    "x-godot-risk": "low"
+  },
+  {
+    "description": "Inspects project state and configuration.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "godot.project.inspect",
+    "x-godot-permission": "read-only",
+    "x-godot-requires-confirmation": false,
+    "x-godot-risk": "low"
+  },
+  {
+    "description": "Scans the project filesystem.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "godot.project.scan",
+    "x-godot-permission": "read-only",
+    "x-godot-requires-confirmation": false,
+    "x-godot-risk": "low"
+  },
+  {
+    "description": "Inspect the live edited scene (including unsaved changes) or a project scene on disk. Use relative node_path and recursive for transforms, bounds, mesh counts, materials, shaders, lights, cameras, physics, scripts and dependencies.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "node_path": {
+          "type": "string"
+        },
+        "recursive": {
+          "type": "boolean"
+        },
+        "scene_path": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "godot.scene.inspect",
+    "x-godot-permission": "read-only",
+    "x-godot-requires-confirmation": false,
+    "x-godot-risk": "low"
+  },
+  {
+    "description": "Applies a batch of controlled scene operations.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "operations": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "action": {
+                "enum": [
+                  "add_node",
+                  "add_3d_node",
+                  "remove_node",
+                  "rename_node",
+                  "reparent_node",
+                  "set_transform",
+                  "set_property",
+                  "set_mesh",
+                  "set_material"
+                ],
+                "type": "string"
+              },
+              "color": {
+                "type": "array"
+              },
+              "metallic": {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "node_name": {
+                "type": "string"
+              },
+              "node_path": {
+                "type": "string"
+              },
+              "node_type": {
+                "type": "string"
+              },
+              "parent_path": {
+                "type": "string"
+              },
+              "position": {
+                "type": "array"
+              },
+              "rotation_degrees": {
+                "type": "array"
+              },
+              "roughness": {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              "scale": {
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "scene_path": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "godot.scene.mutate",
+    "x-godot-permission": "scene-write",
+    "x-godot-requires-confirmation": true,
+    "x-godot-risk": "medium"
+  },
+  {
+    "description": "Reads and validates a project script.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "script_path": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "godot.script.inspect",
+    "x-godot-permission": "read-only",
+    "x-godot-requires-confirmation": false,
+    "x-godot-risk": "low"
+  },
+  {
+    "description": "Creates, updates, or attaches a project script.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "create",
+            "update",
+            "attach"
+          ],
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "script_path": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "godot.script.edit",
+    "x-godot-permission": "project-write",
+    "x-godot-requires-confirmation": true,
+    "x-godot-risk": "high"
+  },
+  {
+    "description": "Searches project scripts.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "godot.script.search",
+    "x-godot-permission": "read-only",
+    "x-godot-requires-confirmation": false,
+    "x-godot-risk": "low"
+  },
+  {
+    "description": "Inspects a project resource.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "resource_path": {
+          "type": "string"
+        },
+        "resource_type": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "godot.resource.inspect",
+    "x-godot-permission": "read-only",
+    "x-godot-requires-confirmation": false,
+    "x-godot-risk": "low"
+  },
+  {
+    "description": "Creates or updates a controlled resource.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "resource_path": {
+          "type": "string"
+        },
+        "resource_type": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "godot.resource.mutate",
+    "x-godot-permission": "project-write",
+    "x-godot-requires-confirmation": true,
+    "x-godot-risk": "medium"
+  },
+  {
+    "description": "Starts, stops, or reports the running game.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "start",
+            "stop",
+            "status"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "godot.run",
+    "x-godot-permission": "run-control",
+    "x-godot-requires-confirmation": true,
+    "x-godot-risk": "high"
+  },
+  {
+    "description": "Returns runtime diagnostics.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "godot.run.diagnostics",
+    "x-godot-permission": "read-only",
+    "x-godot-requires-confirmation": false,
+    "x-godot-risk": "low"
+  },
+  {
+    "description": "Captures an editor, game, or camera view.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "output_path": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "camera",
+            "editor",
+            "game"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "godot.visual.capture",
+    "x-godot-permission": "read-only",
+    "x-godot-requires-confirmation": false,
+    "x-godot-risk": "low"
+  },
+  {
+    "name": "godot.input",
+    "description": "Send ordered input events in one frame to the current running game debugger, not the OS. Key, mouse_button, joy_button and action require pressed. Use separate calls to hold and release. Mouse coordinates are game window pixels.",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false, "required": ["events"],
+      "properties": {
+        "events": {
+          "type": "array", "minItems": 1, "maxItems": 128,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["type"],
+            "properties": {
+              "type": {"type": "string", "enum": ["key", "mouse_button", "mouse_motion", "joy_button", "joy_axis", "action"]},
+              "key": {"type": "string", "description": "Godot key name, e.g. Space"},
+              "pressed": {"type": "boolean"},
+              "button": {"type": "integer", "minimum": 0, "maximum": 127, "description": "Mouse: 1..9, gamepad: 0..127"},
+              "axis": {"type": "integer", "minimum": 0, "maximum": 9},
+              "value": {"type": "number", "minimum": -1, "maximum": 1},
+              "action": {"type": "string"},
+              "strength": {"type": "number", "minimum": 0, "maximum": 1},
+              "x": {"type": "number"}, "y": {"type": "number"},
+              "dx": {"type": "number"}, "dy": {"type": "number"},
+              "device": {"type": "integer", "minimum": 0, "maximum": 15},
+              "shift": {"type": "boolean"}, "ctrl": {"type": "boolean"},
+              "alt": {"type": "boolean"}, "meta": {"type": "boolean"}
+            }
+          }
+        }
+      }
+    },
+    "x-godot-permission": "run-control",
+    "x-godot-requires-confirmation": true,
+    "x-godot-risk": "high"
+  },
+  {
+    "name": "godot.debug",
+    "description": "Read game debugger logs, warnings, errors with source and call stacks, and paused frames. Defaults to the current session. Pass next_after as after to poll for new entries.",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "session": {"type": "integer", "minimum": 0},
+        "level": {"type": "string", "enum": ["all", "output", "warning", "error"], "default": "all"},
+        "filter": {"type": "string"},
+        "after": {"type": "integer", "minimum": 0},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}
+      }
+    },
+    "x-godot-permission": "read-only",
+    "x-godot-requires-confirmation": false,
+    "x-godot-risk": "low"
+  },
+  {
+    "name": "godot.undo",
+    "description": "Check editor history or undo/redo one native action, including user edits. Does not roll back arbitrary file writes or unregistered script changes.",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"action": {"type": "string", "enum": ["status", "undo", "redo"], "default": "status"}}
+    },
+    "x-godot-permission": "scene-write",
+    "x-godot-requires-confirmation": true,
+    "x-godot-risk": "high"
+  },
+  {
+    "name": "godot.profile",
+    "description": "Sample the current running game over several frames. Reports CPU timings, GPU availability and timing when supported, memory and rendering counters.",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"frames": {"type": "integer", "minimum": 1, "maximum": 120, "default": 10}}
+    },
+    "x-godot-permission": "read-only",
+    "x-godot-requires-confirmation": false,
+    "x-godot-risk": "low"
+  },
+  {
+    "description": "Validate project scripts and scene files recursively, reporting failures. This is static validation, not a gameplay test suite.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "project_scan"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "godot.test",
+    "x-godot-permission": "run-control",
+    "x-godot-requires-confirmation": true,
+    "x-godot-risk": "high"
+  },
+  {
+    "description": "List export presets (status), validate one (check), or export using its exact name. For export use a new path under res://build/ in a dedicated empty directory. pack exports .pck or .zip without executable templates.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {"enum": ["status", "check", "export"], "type": "string", "default": "status"},
+        "preset": {"type": "string"},
+        "debug": {"type": "boolean", "default": false},
+        "pack": {"type": "boolean", "default": false},
+        "path": {"type": "string"}
+      },
+      "type": "object"
+    },
+    "name": "godot.build",
+    "x-godot-permission": "project-write",
+    "x-godot-requires-confirmation": true,
+    "x-godot-risk": "high"
+  }
+]

@@ -526,12 +526,9 @@ void EditorSettings::_load_defaults(Ref<ConfigFile> p_extra_config) {
 	}
 
 #ifdef MCP_BRIDGE_ENABLED
-	EDITOR_SETTING(Variant::BOOL, PROPERTY_HINT_NONE, "mcp/bridge/enabled", false, "")
 	EDITOR_SETTING(Variant::STRING, PROPERTY_HINT_NONE, "mcp/bridge/bind_address", "127.0.0.1", "")
-	EDITOR_SETTING(Variant::INT, PROPERTY_HINT_RANGE, "mcp/bridge/port", 0, "0,65535,1")
-	EDITOR_SETTING(Variant::BOOL, PROPERTY_HINT_NONE, "mcp/bridge/auto_select_port", true, "")
-	EDITOR_SETTING(Variant::BOOL, PROPERTY_HINT_NONE, "mcp/bridge/start_with_editor", false, "")
-	EDITOR_SETTING(Variant::BOOL, PROPERTY_HINT_NONE, "mcp/bridge/require_confirmation", true, "")
+	EDITOR_SETTING(Variant::INT, PROPERTY_HINT_RANGE, "mcp/bridge/port", 30100, "0,65535,1")
+	EDITOR_SETTING_BASIC(Variant::BOOL, PROPERTY_HINT_NONE, "mcp/bridge/require_confirmation", true, "")
 #endif
 
 	EDITOR_SETTING_USAGE(Variant::BOOL, PROPERTY_HINT_NONE, "interface/editor/appearance/use_embedded_menu", false, "", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_EDITOR_BASIC_SETTING)
@@ -1320,6 +1317,9 @@ const String EditorSettings::_get_project_metadata_path() const {
 #ifndef DISABLE_DEPRECATED
 void EditorSettings::_handle_setting_compatibility() {
 	// Remove deprecated settings.
+	erase("mcp/bridge/enabled");
+	erase("mcp/bridge/start_with_editor");
+	erase("mcp/bridge/auto_select_port");
 	erase("interface/theme/preset");
 	erase("network/connection/engine_version_update_mode");
 	erase("run/output/always_open_output_on_play");

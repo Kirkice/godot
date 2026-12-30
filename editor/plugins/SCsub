@@ -6,4 +6,7 @@ Import("env")
 env.add_source_files(env.editor_sources, "*.cpp")
 
 if env["mcp_bridge"]:
+    import editor_builders
+
+    env.CommandNoCache("mcp/tools.gen.h", "mcp/tools.json", env.Run(editor_builders.make_mcp_tools))
     env.add_source_files(env.editor_sources, "mcp/*.cpp")

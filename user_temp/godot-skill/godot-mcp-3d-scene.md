@@ -33,7 +33,7 @@ godot.scene.inspect
 godot.scene.mutate
 godot.resource.mutate
 godot.run
-godot.visual.capture
+godot.look
 godot.test
 ```
 
@@ -263,48 +263,12 @@ far
 
 ## 截图视觉迭代
 
-### 首选：目标 Camera3D 实际游戏 Buffer
+### 区分相机预览和游戏实况
 
-必须先确保：
-
-```text
-godot.scene.inspect
-→ godot.run (action=start)
-→ 等待游戏完成渲染
-→ godot.visual.capture (source=camera)
-```
-
-调用示例：
-
-```json
-{
-  "scene_path": "res://<scene>.tscn",
-  "camera_path": "Camera",
-  "output_path": "user://<capture>.png"
-}
-```
-
-`godot.visual.capture` 使用 `source=camera` 获取实际游戏渲染 Buffer，而不是编辑器主窗口 Buffer。截图可能是异步的；如果返回请求已提交状态，应等待 PNG 文件生成后再读取图片。
-
-成功生成的截图通常是游戏视口尺寸，例如 `1152x648`，应当包含实际 3D 场景，而不是 Godot 编辑器界面或纯灰色容器区域。
-
-MCP 客户端必须读取返回的 PNG，并将图片内容作为 image content 传给支持视觉的 LLM；仅把 JSON 路径显示给模型不会产生视觉理解。
-
-### 其他截图来源的用途
-
-```text
-source=camera → 主要的 3D 场景验收
-source=game   → 运行容器或游戏视图调试
-source=editor → 编辑器主窗口 UI 检查
-```
-
-如果 camera 截图不可用，依次确认：
-
-1. 通过 `godot.scene.inspect` 确认场景和 Camera3D 节点路径；
-2. 使用 `godot.run` 的 `action=start` 启动场景；
-3. 等待几帧渲染完成；
-4. 使用 `godot.visual.capture`，参数 `source=camera`；
-5. 当前运行模式支持嵌入式游戏截图。
+1. `godot.scene.inspect` 查询当前场景，确认 `Camera3D` 的相对路径。
+2. `godot.look` 传 `{"source":"camera","camera_path":"Camera"}` 直接观察编辑态相机，不需要启动游戏。
+3. 用 `godot.run` 的 `action=start` 启动嵌入式游戏。等待调试器连接、首帧渲染后，用 `godot.look` 的 `source=game` 获取实际游戏画面，包括运行时逻辑和 UI。
+4. 用 `godot.input` 模拟操作，`godot.debug` 检查错误，`godot.profile` 采样性能。结束后停止游戏。
 
 每轮截图后检查：
 
@@ -326,7 +290,6 @@ source=editor → 编辑器主窗口 UI 检查
 - `-32020`：执行客户端显示的确认流程，不要绕过确认；
 - 场景节点路径错误：先调用 `godot.scene.inspect` 检查当前已知路径，不要猜测任意路径；
 - 截图不可用：检查运行状态、Camera3D 路径和嵌入式游戏 Buffer，再重试一次；
-- camera 截图返回请求已提交状态：等待目标 PNG 文件生成后再读取，不要立即将请求结果当作图片；
-- 截图仍为编辑器或灰色容器：改用 `source=camera`，不要用 `source=editor` 或 `source=game` 判断最终 3D 视觉效果；
-- 多轮调整仍不满足：rollback 并报告最后一张截图路径；
-- 成功后调用 `godot.audit.export`，报告场景路径、节点列表、截图路径、迭代轮数和最终验收结论。
+- 游戏画面仍为空：检查调试日志、活动相机和首帧，不要用编辑器截图代替；
+- 多轮调整仍不满足：仅回滚已确认可撤销的改动，并报告最后的截图；
+- 成功后报告场景路径、节点列表、截图、迭代轮数和最终验收结论。

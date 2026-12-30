@@ -1,13 +1,14 @@
-"""Run against the MCP dock in a disposable copy of user_temp/godot_learn, with confirmation enabled."""
+"""Run against the MCP server in a disposable copy of user_temp/godot_learn, with confirmation enabled."""
 
 import argparse
 import json
 from http.client import HTTPConnection
+from pathlib import Path
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("port", type=int, help="Port shown in the MCP dock on 127.0.0.1")
+    parser.add_argument("port", type=int, nargs="?", default=30100, help="MCP port on 127.0.0.1 (default: 30100)")
     port = parser.parse_args().port
 
     def rpc(method, **params):
@@ -24,12 +25,37 @@ def main():
             connection.close()
 
     assert rpc("initialize")["result"]["serverInfo"]["name"] == "godot-editor-mcp"
-    tools = {tool["name"] for tool in rpc("tools/list")["result"]["tools"]}
+    catalog = rpc("tools/list")["result"]["tools"]
+    snapshot = json.loads(Path(__file__).with_name("tools.json").read_text(encoding="utf-8"))
+    assert catalog == snapshot, "Rebuild the editor after updating tools.json"
+    tools = {tool["name"] for tool in catalog}
     assert {"godot.scene.inspect", "godot.scene.mutate", "godot.visual.capture"} <= tools
+
+    def call(name, **arguments):
+        return rpc("tools/call", name=name, arguments=arguments)
+
+    camera = call("godot.api", class_name="Camera3D", section="properties", filter="fov")["result"]["structuredContent"]
+    assert "Node3D" in camera["inheritance"]
+    assert any(p["name"] == "fov" and float(p["default_value"]) == 75 for p in camera["properties"])
+    methods = call("godot.api", class_name="Camera3D", section="methods", inherited=True, filter="add_child")
+    assert any(m["name"] == "add_child" for m in methods["result"]["structuredContent"]["methods"])
+    assert call("godot.api", class_name="NoSuchGodotClass")["error"]["code"] == -32602
+    assert call("godot.execute", code=" ")["error"]["code"] == -32602
+    assert "max_size" in call("godot.look", max_size=63)["error"]["message"]
     scene = {"scene_path": "res://TestMCP.tscn", "recursive": True}
-    root = rpc("tools/call", name="godot.scene.inspect", arguments=scene)["result"]
+    result = rpc("tools/call", name="godot.scene.inspect", arguments=scene)["result"]
+    root = result["structuredContent"]
+    assert json.loads(result["content"][0]["text"]) == root
     assert root["name"] == "MCPRoot"
-    assert any(node["type"] == "Camera3D" for node in root["children"])
+    camera_node = next(node for node in root["children"] if node["type"] == "Camera3D")
+    assert camera_node["camera"]["fov"] > 0 and len(camera_node["global_position"]) == 3
+    plane = next(node for node in root["children"] if node["name"] == "Plane")
+    assert plane["mesh"]["triangle_count"] == 2
+    assert call("godot.scene.inspect", scene_path=scene["scene_path"], node_path="..")["error"]
+    assert call("godot.debug", limit=0)["error"]["code"] == -32602
+    assert call("godot.debug", level="bogus")["error"]["code"] == -32602
+    assert isinstance(call("godot.undo")["result"]["structuredContent"]["can_undo"], bool)
+    assert "error" not in call("godot.build", action="status")
     assert rpc("tools/call", name="godot.unknown")["error"]["code"] == -32601
     assert rpc("godot.transaction.begin", label="smoke")["result"]["transactionId"]
     try:

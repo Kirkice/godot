@@ -15,90 +15,46 @@ summary: 配置、连接并验证 Godot 内置 MCP Server 的通用 Agent Skill�
 godot-mcp-3d-scene.md
 ```
 
+## 启停服务
+
+使用启用 `mcp_bridge=yes` 的编辑器正常打开项目时，服务自动启动；退出编辑器时自动停止。恢复模式不启动服务。默认地址为 `http://127.0.0.1:30100/mcp`。端口被占用时，后打开的项目使用独立端口。写入确认与服务启停无关。
+
 ## 架构
 
-Godot MCP Server 直接集成在 Godot 编辑器中，不需要 Node.js、Python adapter、独立 proxy 或外部文件服务：
+客户端通过 Python 标准库的 stdio 桥接器调用编辑器内置的本机 HTTP 服务。即使 Godot 尚未启动，工具列表仍可用。打开或重启项目后直接调用，无需重启客户端。
 
-```text
-Agent Runtime / MCP Client
-        │
-        │ Streamable HTTP (loopback-only, no authentication)
-        ▼
-<用户确认的 MCP Endpoint>
-        │
-        ▼
-Godot Editor MCPService
-```
+## 核心工具
 
-## 连接参数
+- `godot.api`：用 `{"filter":"Camera3D"}` 查类，用 `{"class_name":"Camera3D","section":"properties","filter":"fov"}` 查属性。`section` 还支持 `methods`、`signals`、`enums`、`constants`、`all`。默认只返回本类成员，`inherited: true` 包含父类。默认值采用 Godot 文档表达式。
+- `godot.look`：直接返回当前画面的 PNG 图片。`source` 可选 `editor`（默认）、`2d`、`3d`、`camera` 或 `game`。`camera` 需要相对当前场景根的 `camera_path`，如 `Camera`；`game` 需要运行中且调试器已连接的嵌入式游戏。`max_size` 限制长边，默认 1024，范围 64–2048。
+- `godot.execute`：`code` 是同步 GDScript 函数体，如 `print(root.name)\nreturn root.get_child_count()`。`root` 是当前场景根或 null。可直接使用 `EditorInterface`，不写 `@tool`、`extends`、`func`。返回 `output` 和 `value`。主线程执行，禁止 `await` 或阻塞循环。没有沙箱、自动保存或自动回滚。添加节点需设置 `owner`。报错后先核查已生效的改动。
+- 首次脚本请求必须由用户在编辑器中选择「Run Once」或「Trust Client for 15 Minutes」。60 秒不操作即取消，普通审批 RPC 不可代替。信任范围是这个客户端进程在本项目中的任意代码、游戏启停、输入和撤销重做；不同对话若共用同一个 Bridge 进程也共享授权。标题栏「Revoke MCP Trust」可提前撤销。重启编辑器或 Bridge 后重新授权。直接 HTTP 客户端只在用户授予信任后收到顶层 `_meta.godotSession`，后续放在 `params._meta.godotSession`，不得记录、转发或持久化。
+- `godot.scene.inspect`：省略 `scene_path` 或指向当前场景时读取未保存状态。用 `node_path` 定位和 `recursive: true` 展开；检查全局变换、包围盒、网格、材质、灯光、相机、碰撞、脚本和依赖。
+- `godot.undo`：先用 `action: "status"` 确认当前操作名，再用 `undo` 或 `redo` 操作一条 Godot 原生记录，可能包含用户自己的操作。脚本需要通过 `EditorInterface.get_editor_undo_redo()` 创建并提交带逆操作的动作，直接写文件或赋值不在此历史中。
+- `godot.test`：`action: "project_scan"` 验证磁盘上的项目脚本和场景，不代替运行测试。`godot.build`：先 `status` 列预设，再 `check` 检查指定 `preset`，最后 `export`。例如 `{"action":"export","preset":"Desktop","pack":true,"path":"res://build/release/game.pck"}`。使用独立空目录；可执行程序导出还需要匹配的导出模板。
+- `godot.input`：向当前调试中的游戏发 `{"events":[{"type":"key","key":"Space","pressed":true}]}`，再单独发 `pressed:false` 释放。支持 `mouse_motion`、`mouse_button`、`joy_button`、`joy_axis` 和 `action`。同批按顺序注入，不代表多帧。
+- `godot.debug`：用 `level`、`filter`、`limit` 筛选日志、警告、错误和调用栈；下次 `after` 传上次的 `next_after`。`godot.profile`：`{"frames":30}` 采样游戏 CPU、GPU 和内存，GPU 不可用不等于耗时为零。
 
-本 Skill 不预设项目路径、端口或地址。开始连接前，Agent 必须先确认以下信息；如果用户没有提供，应主动询问：
+## 项目选择
 
-```text
-1. Godot 编辑器当前使用的 MCP Endpoint 是什么？
-2. MCP Server 是否只监听本机地址？
-3. Agent 使用哪个 MCP Client 配置入口？
-5. 目标 Godot 项目路径是什么？
-```
-
-用户确认后，将实际值填入：
-
-```text
-名称：<用户指定的 MCP Server 名称>
-Transport：Streamable HTTP
-URL：<用户确认的 MCP Endpoint>
-Header：无需认证 Header
-```
-
-默认安全要求是只允许 loopback 地址；如果用户提供非 loopback 地址，Agent 必须提示安全风险并要求用户明确确认，不得自行放宽限制。
-
-不要改成局域网地址，不要要求 MCP Server 监听 `0.0.0.0`。当前 MCP 仅允许 loopback 绑定，并提示本机其他进程可以调用 MCP。
+先调用 `godot.projects.list`。只打开一个项目时可直接调用；多个项目同时打开时，将目标项目返回的绝对路径作为 `project_root` 传给每次调用。不要将 `res://` 当作项目根目录参数。没有匹配项目时先打开目标项目。连接中断后先核对修改结果，不要盲目重放写入。
 
 ## 配置 Agent MCP Client
 
-在 Agent 宿主支持自定义 MCP Server 的配置界面中，添加。名称和 Endpoint 使用用户确认的值，不添加认证 Header：
-
-```text
-Server name: <用户指定名称>
-Transport: Streamable HTTP
-Endpoint: <用户确认 Endpoint>
-Headers: none
-```
-
-如果 Agent 使用 JSON 配置，常见格式如下：
+使用 Python 3 运行引擎源码中的 `editor/plugins/mcp/bridge.py`，路径必须为绝对路径：
 
 ```json
 {
   "mcpServers": {
     "godot": {
-      "url": "<USER_CONFIRMED_MCP_ENDPOINT>",
-      "headers": {}
+      "command": "python3",
+      "args": ["/path/to/godot/editor/plugins/mcp/bridge.py"]
     }
   }
 }
 ```
 
-部分 Agent 使用以下等价结构：
-
-```json
-{
-  "servers": {
-    "godot": {
-      "transport": "streamable-http",
-      "url": "<USER_CONFIRMED_MCP_ENDPOINT>",
-      "headers": {}
-    }
-  }
-}
-```
-
-字段名由 Agent 宿主决定，但以下值必须使用用户确认的信息：
-
-```text
-Transport：Streamable HTTP
-URL：<用户确认的 MCP Endpoint>
-Headers：none
-```
+直接调试原生 HTTP 时，可从项目 `.godot/editor/project_metadata.cfg` 的 `[mcp]` → `endpoint` 获取地址。下文的 HTTP 示例仅用于直接调试。
 
 ## 启动 Godot
 
@@ -134,15 +90,7 @@ Agent 连接后必须按以下顺序判断：
 
 ### 0. 连接前信息确认
 
-在建立连接前，若下列任何信息未知，先询问用户，不要猜测：
-
-```text
-- MCP Endpoint；
-- Godot 项目路径；
-- Godot 编辑器是否已启动；
-- 是否允许启动或重启编辑器；
-- Agent 宿主的 MCP 配置格式。
-```
+按上述规则发现本机地址；仅在目标项目不明确时询问用户。
 
 ### 1. 工具发现
 
@@ -205,7 +153,7 @@ endpoint = status 返回的实际 Endpoint
 
 - `200` 且返回 JSON-RPC 结果：连接正常；
 - `403`：请求来源或绑定地址不符合本机限制；
-- 连接拒绝：Godot 未启动、MCP 未启用、用户确认的 Endpoint 不可达，或服务端口已被其他进程占用。
+- 连接拒绝：检查项目是否已打开、编辑器是否编译了 MCP、是否处于恢复模式，以及当前项目记录的实际地址。
 
 MCP 不再提供 Token 认证，不要添加 Authorization Header，也不要向用户索要 Token。仍然必须保持 loopback-only，不得暴露端口。
 
@@ -251,11 +199,11 @@ Godot 编辑器项目已打开
 godot.scene.inspect
 godot.scene.mutate
 godot.run (action=start)
-godot.visual.capture (source=camera)
+godot.look (source=game)
 godot.run (action=stop)
 ```
 
-`godot.visual.capture` 使用 `source=camera` 时是实际游戏 Camera3D Buffer 截图工具。若返回截图请求已提交状态，表示请求已提交，不代表 PNG 已经生成；Agent 必须等待目标 `user://*.png` 文件生成后再读取并进行视觉判断。
+`godot.look` 直接返回图片。`source=game` 是运行中游戏画面；`source=camera` 是当前编辑场景的指定相机预览。
 
 不要使用 `source=editor` 作为 3D 视觉验收的主要工具，因为它捕获的是编辑器界面。
 
@@ -345,11 +293,10 @@ godot.confirmation.approve
 ```text
 godot.run (action=start) 已成功
 已等待几帧
-使用的是 godot.visual.capture，source=camera
-目标 Camera3D 路径正确
+使用 godot.look，source=game，并已连接嵌入式游戏调试器
 ```
 
-如果 camera 截图返回请求已提交状态，等待 PNG 生成后读取；不要立即读取旧截图文件。
+检查编辑态相机时改用 `source=camera` 和相对场景根的 `camera_path`。
 
 ### 服务重启或连接中断
 

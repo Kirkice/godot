@@ -29,6 +29,15 @@
 
 #include "mcp_service.h"
 
+#include "mcp_api.h"
+#include "mcp_build.h"
+#include "mcp_debug.h"
+#include "mcp_look.h"
+#include "mcp_runtime.h"
+#include "mcp_scene.h"
+#include "tools.gen.h"
+#include "servers/display/display_server.h"
+
 #include "core/io/json.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -38,6 +47,7 @@
 #include "core/io/file_access.h"
 #include "core/object/script_language.h"
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "core/os/time.h"
 #include "core/string/print_string.h"
 #include "editor/file_system/editor_file_system.h"
@@ -47,6 +57,7 @@
 #include "editor/debugger/editor_debugger_node.h"
 #include "editor/debugger/script_editor_debugger.h"
 #include "editor/editor_node.h"
+#include "editor/editor_undo_redo_manager.h"
 #include "scene/main/viewport.h"
 #include "scene/resources/texture.h"
 #include "scene/resources/packed_scene.h"
@@ -72,6 +83,11 @@ void MCPService::_on_camera_screenshot(int64_t p_width, int64_t p_height, const 
 namespace {
 constexpr int MAX_REQUEST_SIZE = 1024 * 1024;
 
+String editor_registration_path() {
+	OS *os = OS::get_singleton();
+	return os->get_cache_path().path_join("godot-mcp").path_join(itos(os->get_process_id()) + ".url");
+}
+
 String jsonrpc_version() {
 	return "2.0";
 }
@@ -82,21 +98,6 @@ void MCPService::_bind_methods() {
 
 bool MCPService::_is_project_path(const String &p_path) const {
 	return p_path.begins_with("res://") && !p_path.contains("..") && !p_path.contains("\\") && !p_path.is_empty();
-}
-
-Dictionary MCPService::_node_to_dictionary(Node *p_node, bool p_recursive, int p_depth) const {
-	Dictionary result;
-	if (p_node == nullptr || p_depth > 64) return result;
-	result["name"] = p_node->get_name();
-	result["path"] = p_node->is_inside_tree() ? String(p_node->get_path()) : String(p_node->get_name());
-	result["type"] = p_node->get_class();
-	result["owner"] = p_node->get_owner() != nullptr && p_node->get_owner()->is_inside_tree() ? String(p_node->get_owner()->get_path()) : String();
-	if (p_recursive) {
-		Array children;
-		for (int i = 0; i < p_node->get_child_count(); i++) children.push_back(_node_to_dictionary(p_node->get_child(i), true, p_depth + 1));
-		result["children"] = children;
-	}
-	return result;
 }
 
 Dictionary MCPService::_tool_response(const Variant &p_id, const Dictionary &p_result) const {
@@ -138,22 +139,6 @@ void MCPService::_track_transaction_file(const String &p_path) {
 	}
 }
 
-const MCPService::ToolDefinition *MCPService::_find_tool(const String &p_name) const {
-	for (const ToolDefinition &tool : tool_registry) {
-		if (tool.name == p_name) {
-			return &tool;
-		}
-	}
-	return nullptr;
-}
-
-void MCPService::_append_activity(const String &p_message) {
-	activity += vformat("%s  %s\n", Time::get_singleton()->get_time_string_from_system(), p_message);
-	if (activity.length() > 12000) {
-		activity = activity.substr(activity.length() - 12000);
-	}
-}
-
 void MCPService::_append_audit(const String &p_method, const String &p_outcome, const String &p_detail) {
 	AuditEntry entry;
 	entry.timestamp = Time::get_singleton()->get_time_string_from_system();
@@ -167,6 +152,9 @@ void MCPService::_append_audit(const String &p_method, const String &p_outcome, 
 }
 
 void MCPService::_clear_client() {
+	_cancel_operation();
+	response_bytes = CharString();
+	response_offset = 0;
 	client.unref();
 	client_buffer.clear();
 	header_end = -1;
@@ -184,120 +172,6 @@ Dictionary MCPService::_make_error(const Variant &p_id, int p_code, const String
 	return response;
 }
 
-Array MCPService::_get_tools() const {
-	Array tools;
-	Dictionary input_schema;
-	input_schema["type"] = "object";
-	input_schema["properties"] = Dictionary();
-	input_schema["additionalProperties"] = false;
-
-	Vector<String> public_names;
-	for (const ToolDefinition &definition : tool_registry) {
-		const bool public_tool = definition.name == "godot.project.inspect" || definition.name == "godot.project.scan" || definition.name == "godot.scene.inspect" || definition.name == "godot.scene.mutate" || definition.name == "godot.script.inspect" || definition.name == "godot.script.edit" || definition.name == "godot.script.search" || definition.name == "godot.resource.inspect" || definition.name == "godot.resource.mutate" || definition.name == "godot.run" || definition.name == "godot.run.diagnostics" || definition.name == "godot.visual.capture" || definition.name == "godot.test" || definition.name == "godot.build";
-		if (!public_tool || public_names.has(definition.name)) continue;
-		public_names.push_back(definition.name);
-		Dictionary tool;
-		tool["name"] = definition.name;
-		tool["description"] = definition.description;
-		Dictionary schema;
-		schema["type"] = "object";
-		schema["additionalProperties"] = false;
-		Dictionary properties;
-		if (definition.name == "godot.scene.inspect") {
-			Dictionary scene_path; scene_path["type"] = "string";
-			Dictionary node_path; node_path["type"] = "string";
-			Dictionary recursive; recursive["type"] = "boolean";
-			properties["scene_path"] = scene_path; properties["node_path"] = node_path; properties["recursive"] = recursive;
-		} else if (definition.name == "godot.scene.mutate") {
-			Dictionary scene_path; scene_path["type"] = "string";
-			Dictionary operation_item; operation_item["type"] = "object";
-			Dictionary operation_properties;
-			Dictionary operation_action; operation_action["type"] = "string"; Array operation_actions; operation_actions.push_back("add_node"); operation_actions.push_back("add_3d_node"); operation_actions.push_back("remove_node"); operation_actions.push_back("rename_node"); operation_actions.push_back("reparent_node"); operation_actions.push_back("set_transform"); operation_actions.push_back("set_property"); operation_actions.push_back("set_mesh"); operation_actions.push_back("set_material"); operation_action["enum"] = operation_actions; operation_properties["action"] = operation_action;
-			Dictionary node_type; node_type["type"] = "string"; operation_properties["node_type"] = node_type;
-			Dictionary node_name; node_name["type"] = "string"; operation_properties["node_name"] = node_name;
-			Dictionary parent_path; parent_path["type"] = "string"; operation_properties["parent_path"] = parent_path;
-			Dictionary node_path; node_path["type"] = "string"; operation_properties["node_path"] = node_path;
-			Dictionary color; color["type"] = "array"; operation_properties["color"] = color;
-			Dictionary metallic; metallic["type"] = "number"; metallic["minimum"] = 0.0; metallic["maximum"] = 1.0; operation_properties["metallic"] = metallic;
-			Dictionary roughness; roughness["type"] = "number"; roughness["minimum"] = 0.0; roughness["maximum"] = 1.0; operation_properties["roughness"] = roughness;
-			Dictionary position; position["type"] = "array"; operation_properties["position"] = position;
-			Dictionary rotation_degrees; rotation_degrees["type"] = "array"; operation_properties["rotation_degrees"] = rotation_degrees;
-			Dictionary scale; scale["type"] = "array"; operation_properties["scale"] = scale;
-			operation_item["properties"] = operation_properties; operation_item["additionalProperties"] = true;
-			Dictionary operations; operations["type"] = "array"; operations["items"] = operation_item; operations["minItems"] = 1;
-			properties["scene_path"] = scene_path; properties["operations"] = operations;
-		} else if (definition.name == "godot.script.inspect") {
-			Dictionary path; path["type"] = "string"; properties["script_path"] = path;
-		} else if (definition.name == "godot.script.edit") {
-			Dictionary action; action["type"] = "string"; Array action_enum; action_enum.push_back("create"); action_enum.push_back("update"); action_enum.push_back("attach"); action["enum"] = action_enum;
-			Dictionary path; path["type"] = "string"; Dictionary content; content["type"] = "string";
-			properties["action"] = action; properties["script_path"] = path; properties["content"] = content;
-		} else if (definition.name == "godot.run") {
-			Dictionary action; action["type"] = "string"; Array action_enum; action_enum.push_back("start"); action_enum.push_back("stop"); action_enum.push_back("status"); action["enum"] = action_enum; properties["action"] = action;
-		} else if (definition.name == "godot.resource.inspect" || definition.name == "godot.resource.mutate") {
-			Dictionary path; path["type"] = "string"; properties["resource_path"] = path;
-			Dictionary resource_type; resource_type["type"] = "string"; properties["resource_type"] = resource_type;
-		} else if (definition.name == "godot.visual.capture") {
-			Dictionary source; source["type"] = "string"; Array source_enum; source_enum.push_back("camera"); source_enum.push_back("editor"); source_enum.push_back("game"); source["enum"] = source_enum; properties["source"] = source;
-			Dictionary output; output["type"] = "string"; properties["output_path"] = output;
-		} else if (definition.name == "godot.test") {
-			Dictionary action; action["type"] = "string"; Array action_enum; action_enum.push_back("project_scan"); action["enum"] = action_enum; properties["action"] = action;
-		} else if (definition.name == "godot.build") {
-			Dictionary action; action["type"] = "string"; Array action_enum; action_enum.push_back("check"); action_enum.push_back("status"); action["enum"] = action_enum; properties["action"] = action;
-		}
-		schema["properties"] = properties;
-		tool["inputSchema"] = schema;
-		tool["x-godot-permission"] = definition.permission;
-		tool["x-godot-risk"] = definition.risk;
-		tool["x-godot-requires-confirmation"] = definition.requires_confirmation;
-		tools.push_back(tool);
-	}
-
-	/* Transactions, confirmations, and audit remain internal compatibility RPCs. */
-	return tools;
-
-	Dictionary transaction_begin;
-	transaction_begin["name"] = "godot.transaction.begin";
-	transaction_begin["description"] = "Starts a named MCP transaction shell.";
-	transaction_begin["inputSchema"] = input_schema;
-	tools.push_back(transaction_begin);
-
-	Dictionary transaction_commit;
-	transaction_commit["name"] = "godot.transaction.commit";
-	transaction_commit["description"] = "Commits the active MCP transaction shell.";
-	transaction_commit["inputSchema"] = input_schema;
-	tools.push_back(transaction_commit);
-
-	Dictionary confirmation_approve;
-	confirmation_approve["name"] = "godot.confirmation.approve";
-	confirmation_approve["description"] = "Approves the active write-tool confirmation request.";
-	confirmation_approve["inputSchema"] = input_schema;
-	tools.push_back(confirmation_approve);
-	Dictionary confirmation_reject;
-	confirmation_reject["name"] = "godot.confirmation.reject";
-	confirmation_reject["description"] = "Rejects the active write-tool confirmation request.";
-	confirmation_reject["inputSchema"] = input_schema;
-	tools.push_back(confirmation_reject);
-
-	Dictionary transaction_rollback;
-	transaction_rollback["name"] = "godot.transaction.rollback";
-	transaction_rollback["description"] = "Rolls back the active MCP transaction shell.";
-	transaction_rollback["inputSchema"] = input_schema;
-	tools.push_back(transaction_rollback);
-
-	Dictionary audit_clear;
-	audit_clear["name"] = "godot.audit.clear";
-	audit_clear["description"] = "Clears the in-memory MCP audit entries.";
-	audit_clear["inputSchema"] = input_schema;
-	tools.push_back(audit_clear);
-	Dictionary audit_export;
-	audit_export["name"] = "godot.audit.export";
-	audit_export["description"] = "Returns the in-memory MCP audit entries without authentication secrets.";
-	audit_export["inputSchema"] = input_schema;
-	tools.push_back(audit_export);
-	return tools;
-}
-
 Dictionary MCPService::_make_status_result() const {
 	Dictionary result;
 	result["state"] = is_running() ? "running" : "disabled";
@@ -313,6 +187,7 @@ Dictionary MCPService::_make_status_result() const {
 	result["pending_confirmation_id"] = pending_confirmation_id;
 	result["pending_confirmation_tool"] = pending_confirmation_tool;
 	result["confirmation_timeout_seconds"] = 60;
+	result["trusted_client_active"] = !session_token.is_empty();
 	result["transport"] = "streamable-http";
 	result["bind_address"] = bind_address;
 	result["port"] = port;
@@ -343,19 +218,17 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 		response["jsonrpc"] = jsonrpc_version();
 		response["id"] = request_id;
 		response["result"] = result;
-		_append_activity("MCP initialize completed.");
 		return response;
 	}
 
 	if (method == "tools/list") {
 		Dictionary result;
-		result["tools"] = _get_tools();
+		result["tools"] = public_tools;
 
 		Dictionary response;
 		response["jsonrpc"] = jsonrpc_version();
 		response["id"] = request_id;
 		response["result"] = result;
-		_append_activity("MCP tools/list completed.");
 		return response;
 	}
 
@@ -494,16 +367,64 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 	if (method == "tools/call") {
 		const Dictionary params = p_request.get("params", Dictionary());
 		const String name = params.get("name", "");
-		const ToolDefinition *tool = _find_tool(name);
-		if (tool == nullptr) {
+		const bool *needs_confirmation = tool_requires_confirmation.getptr(name);
+		if (!needs_confirmation) {
 			_append_audit(name, "rejected", "Tool is not registered.");
 			return _make_error(request_id, -32601, "Tool is not available.");
 		}
-		const bool has_approval = approved_confirmation_tool == name || bool(params.get("_internal_compat", false));
-		if (has_approval) {
+		if (params.has("arguments") && params["arguments"].get_type() != Variant::DICTIONARY) {
+			return _make_error(request_id, -32602, "Expected an object for arguments.");
+		}
+		const Dictionary args = params.get("arguments", Dictionary());
+		if (name == "godot.debug" || name == "godot.run.get_output" || name == "godot.run.get_errors" || name == "godot.run.get_stack_trace") {
+			Dictionary query = args;
+			if (name == "godot.run.get_output" || name == "godot.run.get_errors") {
+				query["level"] = name == "godot.run.get_output" ? "output" : "error";
+			}
+			String error;
+			const Dictionary data = mcp_query_debug(query, error);
+			return error.is_empty() ? _tool_response(request_id, data) : _make_error(request_id, -32602, error);
+		}
+		if (name == "godot.api") {
+			String error;
+			const Dictionary data = mcp_query_api(params.get("arguments", Dictionary()), error);
+			return error.is_empty() ? _tool_response(request_id, data) : _make_error(request_id, -32602, error);
+		}
+		if (name == "godot.look") {
+			MCPLook *look = memnew(MCPLook);
+			_begin_operation(look, request_id, 10000);
+			look->capture(args, callable_mp(this, &MCPService::_finish_operation));
+			return {};
+		}
+		const Variant meta = params.get("_meta", Variant());
+		const bool trusted = !session_token.is_empty() && Time::get_singleton()->get_ticks_msec() < session_deadline &&
+				meta.get_type() == Variant::DICTIONARY && Dictionary(meta).get("godotSession", Variant()) == session_token;
+		if (name == "godot.execute") {
+			const Variant code = args.get("code", Variant());
+			if (code.get_type() != Variant::STRING || String(code).strip_edges().is_empty() || String(code).length() > 32768) {
+				return _make_error(request_id, -32602, "Provide a GDScript function body (1 to 32768 characters).");
+			}
+			if (DisplayServer::get_singleton()->get_name() == "headless") {
+				return _make_error(request_id, -32020, "Execution requires interactive approval in a graphical Godot editor.");
+			}
+			if (trusted) {
+				return _execute(request_id, code, true);
+			}
+			_review_request(p_request);
+			return {};
+		}
+		const bool session_control = name == "godot.run" || name == "godot.input" || name == "godot.undo";
+		const bool status_only = (name == "godot.run" || name == "godot.undo" || name == "godot.build") && args.get("action", "status") == "status";
+		const bool has_approval = approved_confirmation_tool == name || bool(params.get("_internal_compat", false)) || (trusted && session_control);
+		if (approved_confirmation_tool == name && !status_only) {
 			approved_confirmation_tool.clear();
 		}
-		if (require_confirmation && tool->requires_confirmation && !has_approval) {
+		if (require_confirmation && *needs_confirmation && !status_only && !has_approval) {
+			if ((session_control || name == "godot.test" || name == "godot.build") && bool(params.get("interactive", false)) &&
+					DisplayServer::get_singleton()->get_name() != "headless") {
+				_review_request(p_request);
+				return {};
+			}
 			if (!pending_confirmation_id.is_empty()) {
 				return _make_error(request_id, -32022, "Another confirmation request is already pending.");
 			}
@@ -519,6 +440,37 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			error["data"] = confirmation_data;
 			error_response["error"] = error;
 			return error_response;
+		}
+		if (name == "godot.undo") {
+			const String action = args.get("action", "status");
+			if (action != "status" && action != "undo" && action != "redo") {
+				return _make_error(request_id, -32602, "Expected status, undo or redo.");
+			}
+			EditorUndoRedoManager *history = EditorUndoRedoManager::get_singleton();
+			if (history->is_committing_action()) {
+				return _make_error(request_id, -32040, "Editor history is busy.");
+			}
+			Dictionary result;
+			result["action"] = action;
+			if (action != "status") {
+				const String previous = history->get_current_action_name();
+				if (!(action == "undo" ? history->undo() : history->redo())) {
+					return _make_error(request_id, -32040, "No editor action could be applied: " + action);
+				}
+				const String changed = action == "undo" ? previous : history->get_current_action_name();
+				result["applied"] = changed;
+				_append_audit(name, action, changed);
+			}
+			result["can_undo"] = history->has_undo();
+			result["can_redo"] = history->has_redo();
+			result["current_action"] = history->get_current_action_name();
+			return _tool_response(request_id, result);
+		}
+		if (name == "godot.input" || name == "godot.profile") {
+			MCPRuntime *runtime = memnew(MCPRuntime);
+			_begin_operation(runtime, request_id, 10000);
+			runtime->start(name, args, callable_mp(this, &MCPService::_finish_operation));
+			return {};
 		}
 		if (name == "godot.scene.mutate") {
 			const Dictionary arguments = params.get("arguments", Dictionary());
@@ -559,6 +511,8 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 		if (name == "godot.project.inspect") {
 			Dictionary result = _make_status_result();
 			result["project_path"] = "res://";
+			result["project_root"] = ProjectSettings::get_singleton()->globalize_path("res://");
+			result["editor_pid"] = OS::get_singleton()->get_process_id();
 			result["main_scene"] = ProjectSettings::get_singleton()->get_setting("application/run/main_scene", "");
 			return _tool_response(request_id, result);
 		}
@@ -567,20 +521,18 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			Dictionary result; result["scanned"] = true; result["project_path"] = "res://";
 			return _tool_response(request_id, result);
 		}
-		if (name == "godot.scene.inspect" || name == "godot.scene.list_nodes" || name == "godot.scene.get_property") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String scene_path = arguments.get("scene_path", "");
-			if (!_is_project_path(scene_path) || scene_path.get_extension() != "tscn") return _make_error(request_id, -32602, "Invalid project scene path.");
-			Ref<PackedScene> packed_scene = ResourceLoader::load(scene_path);
-			if (packed_scene.is_null()) return _make_error(request_id, -32033, "Scene could not be loaded.");
-			Node *root = packed_scene->instantiate();
-			const String node_path = arguments.get("node_path", ".");
-			Node *target = node_path == "." ? root : root->get_node_or_null(NodePath(node_path));
-			if (target == nullptr) { memdelete(root); return _make_error(request_id, -32034, "Scene node path was not found."); }
-			const bool recursive = arguments.get("recursive", name == "godot.scene.list_nodes");
-			Dictionary result = _node_to_dictionary(target, recursive);
-			memdelete(root);
-			return _tool_response(request_id, result);
+		if (name == "godot.scene.inspect" || name == "godot.scene.list_nodes") {
+			const String path = args.get("scene_path", "");
+			if (!path.is_empty() && (!_is_project_path(path) || (path.get_extension() != "tscn" && path.get_extension() != "scn"))) {
+				return _make_error(request_id, -32602, "Invalid project scene path.");
+			}
+			Dictionary query = args;
+			if (name == "godot.scene.list_nodes" && !query.has("recursive")) {
+				query["recursive"] = true;
+			}
+			String error;
+			const Dictionary data = mcp_inspect_scene(query, error);
+			return error.is_empty() ? _tool_response(request_id, data) : _make_error(request_id, -32034, error);
 		}
 		if (name == "godot.scene.get_property") {
 			const Dictionary arguments = params.get("arguments", Dictionary());
@@ -674,19 +626,11 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			Dictionary request_copy = p_request; request_copy["params"] = forwarded;
 			return _handle_rpc(request_copy);
 		}
-		if (name == "godot.test") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String action = arguments.get("action", "project_scan");
-			if (action == "project_scan") {
-				if (EditorFileSystem::get_singleton() != nullptr) EditorFileSystem::get_singleton()->scan();
-				Dictionary result; result["passed"] = true; result["action"] = action; result["details"] = "Editor filesystem scan completed."; return _tool_response(request_id, result);
-			}
-			return _make_error(request_id, -32602, "Supported test action: project_scan.");
-		}
-		if (name == "godot.build") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String action = arguments.get("action", "status");
-			Dictionary result; result["action"] = action; result["available"] = true; result["completed"] = action == "check"; result["success"] = action == "check"; result["message"] = action == "check" ? "Project is available for the configured editor build workflow." : "No build is currently running."; return _tool_response(request_id, result);
+		if (name == "godot.test" || name == "godot.build") {
+			MCPBuild *build = memnew(MCPBuild);
+			_begin_operation(build, request_id, 180000);
+			build->start(name, args, callable_mp(this, &MCPService::_finish_operation));
+			return {};
 		}
 		if (name == "godot.script.search") {
 			const Dictionary arguments = params.get("arguments", Dictionary());
@@ -732,10 +676,6 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 		if (name == "godot.project.scan") {
 			if (EditorFileSystem::get_singleton() != nullptr) EditorFileSystem::get_singleton()->scan();
 			Dictionary result; result["scanned"] = true; result["project_path"] = "res://";
-			return _tool_response(request_id, result);
-		}
-		if (name == "godot.run.get_output" || name == "godot.run.get_errors" || name == "godot.run.get_stack_trace") {
-			Dictionary result; result["available"] = false; result["entries"] = Array(); result["message"] = "Runtime debugger collection is not available in this build.";
 			return _tool_response(request_id, result);
 		}
 		if (name == "godot.scene.add_3d_node") {
@@ -1368,7 +1308,6 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			response["jsonrpc"] = jsonrpc_version();
 			response["id"] = request_id;
 			response["result"] = result;
-			_append_activity("MCP godot.editor.status completed.");
 			return response;
 		}
 		return _make_error(request_id, -32601, "Tool execution is not implemented.");
@@ -1382,11 +1321,53 @@ void MCPService::_send_response(int p_status, const Dictionary &p_body) {
 		return;
 	}
 
-	const String body = JSON::stringify(p_body);
-	const String status_text = p_status == 200 ? "OK" : p_status == 401 ? "Unauthorized" : "Bad Request";
-	const String response = vformat("HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", p_status, status_text, body.to_utf8_buffer().size(), body);
-	const CharString utf8 = response.utf8();
-	client->put_data(reinterpret_cast<const uint8_t *>(utf8.get_data()), utf8.size() - 1);
+	const String body = p_status == 202 ? String() : JSON::stringify(p_body);
+	const char *status_text = p_status == 200 ? "OK" : p_status == 202 ? "Accepted" : p_status == 403 ? "Forbidden" : p_status == 405 ? "Method Not Allowed" : "Bad Request";
+	const String response = vformat("HTTP/1.1 %d %s\r\nAllow: POST\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", p_status, status_text, body.utf8().length(), body);
+	response_bytes = response.utf8();
+	_flush_response();
+}
+
+void MCPService::_flush_response() {
+	// Large inline PNGs can exceed a socket buffer. Don't block the editor on a slow reader.
+	int sent = 0;
+	const int remaining = response_bytes.length() - response_offset;
+	const Error err = client->put_partial_data(reinterpret_cast<const uint8_t *>(response_bytes.get_data()) + response_offset, remaining, sent);
+	if (err != OK || sent == remaining) {
+		_clear_client();
+	} else {
+		response_offset += sent;
+	}
+}
+
+void MCPService::_begin_operation(Node *p_operation, const Variant &p_id, uint64_t p_timeout_ms) {
+	pending_operation = p_operation;
+	pending_request_id = p_id;
+	pending_deadline = Time::get_singleton()->get_ticks_msec() + p_timeout_ms;
+	add_child(p_operation);
+}
+
+void MCPService::_cancel_operation() {
+	if (pending_operation) {
+		pending_operation->queue_free();
+		pending_operation = nullptr;
+		pending_request_id = Variant();
+		pending_review = Dictionary();
+	}
+}
+
+void MCPService::_finish_operation(const Dictionary &p_result, const String &p_error) {
+	if (!pending_operation) {
+		return;
+	}
+	const Variant id = pending_request_id;
+	_cancel_operation();
+	Dictionary response = p_error.is_empty() ? _tool_response(id, p_result) : _make_error(id, -32040, p_error);
+	if (!p_error.is_empty() && !p_result.is_empty()) {
+		Dictionary detail = response["error"];
+		detail["data"] = p_result;
+	}
+	_respond(response, "tools/call");
 }
 
 void MCPService::_handle_request(const String &p_request) {
@@ -1399,7 +1380,25 @@ void MCPService::_handle_request(const String &p_request) {
 
 	const Vector<String> request_line = lines[0].split(" ", false);
 	if (request_line.size() != 3 || request_line[0] != "POST" || request_line[1] != "/mcp") {
-		_send_response(400, _make_error(Variant(), -32600, "Only POST /mcp is supported."));
+		_send_response(405, _make_error(Variant(), -32600, "Only POST /mcp is supported."));
+		return;
+	}
+
+	// This endpoint is for native clients, not requests initiated by web pages.
+	const String expected_host = get_endpoint().trim_prefix("http://").trim_suffix("/mcp");
+	bool valid_host = false;
+	for (int i = 1; i < lines.size(); i++) {
+		const String key = lines[i].get_slice(":", 0).strip_edges().to_lower();
+		if (key == "origin") {
+			_send_response(403, _make_error(Variant(), -32600, "Browser origins are not allowed."));
+			return;
+		}
+		if (key == "host") {
+			valid_host = lines[i].substr(lines[i].find(":") + 1).strip_edges() == expected_host;
+		}
+	}
+	if (!valid_host) {
+		_send_response(403, _make_error(Variant(), -32600, "Expected the local MCP host."));
 		return;
 	}
 
@@ -1415,14 +1414,50 @@ void MCPService::_handle_request(const String &p_request) {
 	// Only recursive dispatch inside the bridge may reuse a confirmed operation.
 	Dictionary params = request_dictionary.get("params", Dictionary());
 	params.erase("_internal_compat");
-	const Dictionary rpc_response = _handle_rpc(request_dictionary);
-	_append_audit(request_dictionary.get("method", ""), "completed", "Request completed.");
+	// A port may be reassigned between bridge discovery and the actual call.
+	if (params.has("target_project") && params["target_project"] != ProjectSettings::get_singleton()->globalize_path("res://")) {
+		_send_response(200, _make_error(request_dictionary.get("id", Variant()), -32001, "The target project has changed."));
+		return;
+	}
+	const String method = request_dictionary.get("method", "");
+	if (!request_dictionary.has("id") && method.begins_with("notifications/")) {
+		_send_response(202, Dictionary());
+		return;
+	}
+	const Dictionary response = _handle_rpc(request_dictionary);
+	if (!response.is_empty()) {
+		_respond(response, method);
+	}
+}
+
+void MCPService::_respond(const Dictionary &p_response, const String &p_method) {
+	Dictionary rpc_response = p_response;
+	if (p_method == "tools/call" && rpc_response.has("result")) {
+		// Keep internal calls structured; encode only at the MCP transport boundary.
+		const Dictionary data = rpc_response["result"];
+		if (!data.has("structuredContent")) {
+			Dictionary text;
+			text["type"] = "text";
+			text["text"] = JSON::stringify(data);
+			Dictionary result;
+			Array content;
+			content.push_back(text);
+			result["content"] = content;
+			result["structuredContent"] = data;
+			rpc_response["result"] = result;
+		}
+	}
+	_append_audit(p_method, rpc_response.has("error") ? "failed" : "completed", "Request completed.");
 	_send_response(200, rpc_response);
 }
 
 void MCPService::_notification(int p_what) {
-	if (p_what != NOTIFICATION_PROCESS || state != STATE_RUNNING) {
+	if (p_what != NOTIFICATION_PROCESS || !is_running()) {
 		return;
+	}
+
+	if (!session_token.is_empty() && Time::get_singleton()->get_ticks_msec() >= session_deadline) {
+		_revoke_session();
 	}
 
 	if (client.is_null() && server->is_connection_available()) {
@@ -1440,6 +1475,17 @@ void MCPService::_notification(int p_what) {
 		return;
 	}
 
+	if (response_bytes.length() > 0) {
+		_flush_response();
+		return;
+	}
+	if (pending_operation) {
+		if (Time::get_singleton()->get_ticks_msec() >= pending_deadline) {
+			_finish_operation({}, "Editor operation timed out.");
+		}
+		return;
+	}
+
 	const int available = client->get_available_bytes();
 	if (available <= 0) {
 		return;
@@ -1449,7 +1495,6 @@ void MCPService::_notification(int p_what) {
 	const int offset = client_buffer.size();
 	if (available > MAX_REQUEST_SIZE - offset) {
 		_send_response(400, _make_error(Variant(), -32600, "Request is too large."));
-		_clear_client();
 		return;
 	}
 	client_buffer.resize(offset + available);
@@ -1480,7 +1525,6 @@ void MCPService::_notification(int p_what) {
 
 	if (content_length < 0 || content_length > MAX_REQUEST_SIZE - header_end - 4) {
 		_send_response(400, _make_error(Variant(), -32600, "Invalid Content-Length."));
-		_clear_client();
 		return;
 	}
 	if (client_buffer.size() < header_end + 4 + content_length) {
@@ -1488,37 +1532,43 @@ void MCPService::_notification(int p_what) {
 	}
 
 	_handle_request(String::utf8(data, header_end + 4 + content_length));
-	_clear_client();
 }
 
-Error MCPService::start(const String &p_bind_address, int p_port, bool p_auto_port, bool p_require_confirmation) {
-	stop();
-	if (p_bind_address != "127.0.0.1" && p_bind_address != "::1") {
-		last_error = "Only loopback addresses are allowed.";
-		state = STATE_ERROR;
-		return ERR_INVALID_PARAMETER;
+void MCPService::start(const String &p_bind_address, int p_port, bool p_require_confirmation) {
+	require_confirmation = p_require_confirmation;
+	// Preserve pending transactions and the assigned port on policy-only changes.
+	if (is_running() && bind_address == p_bind_address && requested_port == p_port) {
+		return;
 	}
+	stop();
+	ERR_FAIL_COND_MSG(p_bind_address != "127.0.0.1" && p_bind_address != "::1", "MCP only accepts loopback addresses.");
+	ERR_FAIL_COND_MSG(p_port < 0 || p_port > 65535, "Invalid MCP port.");
 
 	server.instantiate();
-	const int requested_port = p_auto_port ? 0 : p_port;
-	const Error err = server->listen(requested_port, IPAddress(p_bind_address));
-	if (err != OK) {
-		last_error = vformat("Failed to listen on %s:%d.", p_bind_address, requested_port);
-		state = STATE_ERROR;
-		return err;
+	Error err = server->listen(p_port, IPAddress(p_bind_address));
+	if (err != OK && p_port != 0) {
+		// A second editor must not take over the first project's endpoint.
+		server->stop();
+		err = server->listen(0, IPAddress(p_bind_address));
 	}
+	ERR_FAIL_COND_MSG(err != OK, vformat("Failed to start MCP on %s:%d: %s", p_bind_address, p_port, error_names[err]));
 
 	bind_address = p_bind_address;
+	requested_port = p_port;
 	port = server->get_local_port();
-	require_confirmation = p_require_confirmation;
-	last_error.clear();
-	state = STATE_RUNNING;
 	set_process(true);
-	_append_activity(vformat("MCP service started at %s.", get_endpoint()));
-	return OK;
+	print_line("MCP server listening at " + get_endpoint());
+
+	const String registration = editor_registration_path();
+	const Error mkdir_error = DirAccess::make_dir_recursive_absolute(registration.get_base_dir());
+	ERR_FAIL_COND_MSG(mkdir_error != OK, "Unable to create the MCP discovery directory.");
+	Ref<FileAccess> file = FileAccess::open(registration, FileAccess::WRITE);
+	ERR_FAIL_COND_MSG(file.is_null(), "Unable to publish the MCP editor endpoint.");
+	file->store_string(get_endpoint());
 }
 
 void MCPService::stop() {
+	_revoke_session();
 	pending_confirmation_id.clear();
 	pending_confirmation_tool.clear();
 	pending_confirmation_started_msec = 0;
@@ -1531,12 +1581,12 @@ void MCPService::stop() {
 		transaction_files.clear();
 		transaction_connection_generation = 0;
 	}
-	if (server.is_valid() && server->is_listening()) {
+	if (is_running()) {
+		DirAccess::remove_absolute(editor_registration_path());
 		server->stop();
-		_append_activity("MCP service stopped.");
+		print_line("MCP server stopped.");
 	}
 	_clear_client();
-	state = STATE_DISABLED;
 	set_process(false);
 }
 
@@ -1544,58 +1594,25 @@ String MCPService::get_endpoint() const {
 	if (!is_running()) {
 		return String();
 	}
-	return vformat("http://%s:%d/mcp", bind_address, port);
+	return vformat("http://%s:%d/mcp", bind_address == "::1" ? "[::1]" : bind_address, port);
 }
 
 MCPService::MCPService() {
 	set_process(false);
 
-	tool_registry.push_back({ "godot.editor.status", "Returns the state of the built-in Godot MCP server.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.capture.editor_view", "Captures the active Godot editor viewport as a PNG.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.scene.add_3d_node", "Adds an approved 3D node to a scene.", "scene-write", "medium", true });
-	tool_registry.push_back({ "godot.scene.set_transform", "Sets a controlled 3D node transform.", "scene-write", "medium", true });
-	tool_registry.push_back({ "godot.scene.set_property", "Sets an approved 3D/light/camera property.", "scene-write", "medium", true });
-	tool_registry.push_back({ "godot.scene.set_mesh", "Assigns a controlled mesh resource.", "scene-write", "medium", true });
-	tool_registry.push_back({ "godot.scene.set_material", "Assigns a controlled material.", "scene-write", "medium", true });
-	tool_registry.push_back({ "godot.run.capture_view", "Captures the running/editor game viewport as PNG.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.editor.open_scene", "Opens a controlled project scene in the editor.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.project.set_main_scene", "Sets an existing project scene as the main scene.", "project-write", "medium", true });
-	tool_registry.push_back({ "godot.run.capture_camera_view", "Captures the target Camera3D viewport buffer as PNG.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.scene.create", "Creates a new scene with an approved root type.", "scene-write", "medium", true });
-	tool_registry.push_back({ "godot.scene.add_node", "Adds an approved child node to an existing scene.", "scene-write", "medium", true });
-	tool_registry.push_back({ "godot.scene.remove_node", "Removes a child node from an existing scene.", "scene-write", "medium", true });
-	tool_registry.push_back({ "godot.scene.rename_node", "Renames a child node in an existing scene.", "scene-write", "medium", true });
-	tool_registry.push_back({ "godot.scene.reparent_node", "Moves a child node under another approved parent.", "scene-write", "medium", true });
-	tool_registry.push_back({ "godot.resource.create", "Creates an approved Godot resource type.", "project-write", "medium", true });
-	tool_registry.push_back({ "godot.run.current_scene", "Runs the current scene through the editor debugger.", "run-control", "high", true });
-	tool_registry.push_back({ "godot.run.stop", "Stops the currently running scene.", "run-control", "high", true });
-	tool_registry.push_back({ "godot.project.inspect", "Inspects project state and configuration.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.project.scan", "Scans the project filesystem.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.scene.inspect", "Inspects a scene tree, node, and properties.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.scene.mutate", "Applies a batch of controlled scene operations.", "scene-write", "medium", true });
-	tool_registry.push_back({ "godot.script.inspect", "Reads and validates a project script.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.script.edit", "Creates, updates, or attaches a project script.", "project-write", "high", true });
-	tool_registry.push_back({ "godot.script.search", "Searches project scripts.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.resource.inspect", "Inspects a project resource.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.resource.mutate", "Creates or updates a controlled resource.", "project-write", "medium", true });
-	tool_registry.push_back({ "godot.run", "Starts, stops, or reports the running game.", "run-control", "high", true });
-	tool_registry.push_back({ "godot.run.diagnostics", "Returns runtime diagnostics.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.visual.capture", "Captures an editor, game, or camera view.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.test", "Runs project validation tests.", "run-control", "high", true });
-	tool_registry.push_back({ "godot.build", "Builds or exports the project.", "project-write", "high", true });
-	tool_registry.push_back({ "godot.scene.list_nodes", "Lists the nodes in a project scene.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.scene.inspect", "Inspects a scene node and its hierarchy.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.scene.get_property", "Reads a property from a scene node.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.script.create", "Creates a GDScript file inside the project.", "project-write", "medium", true });
-	tool_registry.push_back({ "godot.script.read", "Reads a GDScript file inside the project.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.script.write", "Writes a GDScript file inside the project.", "project-write", "high", true });
-	tool_registry.push_back({ "godot.script.attach", "Attaches a GDScript to a scene node.", "scene-write", "high", true });
-	tool_registry.push_back({ "godot.script.validate", "Checks whether a GDScript can be loaded.", "read-only", "medium", false });
-	tool_registry.push_back({ "godot.script.search", "Searches project-root GDScript files.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.project.scan", "Scans the project filesystem.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.run.get_output", "Returns runtime output when available.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.run.get_errors", "Returns runtime errors when available.", "read-only", "low", false });
-	tool_registry.push_back({ "godot.run.get_stack_trace", "Returns runtime stack information when available.", "read-only", "low", false });
+	public_tools = JSON::parse_string(mcp_tools_json);
+	for (const Variant &entry : public_tools) {
+		const Dictionary tool = entry;
+		tool_requires_confirmation.insert(tool["name"], tool["x-godot-requires-confirmation"]);
+	}
+
+	// Internal operations used by aggregate tools and existing HTTP clients.
+	for (const char *name : { "godot.editor.status", "godot.capture.editor_view", "godot.run.capture_view", "godot.run.capture_camera_view", "godot.scene.list_nodes", "godot.scene.get_property", "godot.script.read", "godot.script.validate", "godot.run.get_output", "godot.run.get_errors", "godot.run.get_stack_trace" }) {
+		tool_requires_confirmation.insert(name, false);
+	}
+	for (const char *name : { "godot.scene.add_3d_node", "godot.scene.set_transform", "godot.scene.set_property", "godot.scene.set_mesh", "godot.scene.set_material", "godot.editor.open_scene", "godot.project.set_main_scene", "godot.scene.create", "godot.scene.add_node", "godot.scene.remove_node", "godot.scene.rename_node", "godot.scene.reparent_node", "godot.resource.create", "godot.run.current_scene", "godot.run.stop", "godot.script.create", "godot.script.write", "godot.script.attach" }) {
+		tool_requires_confirmation.insert(name, true);
+	}
 }
 
 MCPService::~MCPService() {

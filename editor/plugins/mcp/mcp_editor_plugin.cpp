@@ -29,43 +29,37 @@
 
 #include "mcp_editor_plugin.h"
 
-#include "core/object/class_db.h"
-#include "editor/docks/editor_dock_manager.h"
-#include "editor/plugins/mcp/mcp_control_center.h"
-#include "editor/plugins/mcp/mcp_service.h"
+#include "mcp_service.h"
 
-void MCPBridgeEditorPlugin::_bind_methods() {
-	ClassDB::bind_method(D_METHOD("_start_mcp_service"), &MCPBridgeEditorPlugin::_start_mcp_service);
-}
+#include "core/config/engine.h"
+#include "editor/settings/editor_settings.h"
 
-void MCPBridgeEditorPlugin::_start_mcp_service() {
-	// 若用户在 Control Center 中勾选随编辑器启动，则由同一 UI 状态启动服务。
-	control_center->start_with_editor_if_configured();
-}
-
-MCPBridgeEditorPlugin::MCPBridgeEditorPlugin() {
-	service = memnew(MCPService);
-	add_child(service);
-
-	control_center = memnew(MCPControlCenter);
-	control_center->set_service(service);
-	EditorDockManager::get_singleton()->add_dock(control_center);
-	// 编辑器插件初始化尚未结束时不要直接绑定端口，延后到下一轮主循环再启动服务。
-	call_deferred(SNAME("_start_mcp_service"));
-}
-
-MCPBridgeEditorPlugin::~MCPBridgeEditorPlugin() {
-	if (control_center != nullptr) {
-		EditorDockManager::get_singleton()->remove_dock(control_center);
-		memdelete(control_center);
-		control_center = nullptr;
-	}
-	if (service != nullptr) {
-		service->stop();
-		if (service->get_parent() == this) {
-			remove_child(service);
+void MCPBridgeEditorPlugin::_notification(int p_what) {
+	if (p_what == NOTIFICATION_EXIT_TREE) {
+		if (service) {
+			service->stop();
 		}
-		memdelete(service);
-		service = nullptr;
+		return;
+	}
+
+	if (p_what != NOTIFICATION_ENTER_TREE && p_what != EditorSettings::NOTIFICATION_EDITOR_SETTINGS_CHANGED) {
+		return;
+	}
+	if (Engine::get_singleton()->is_recovery_mode_hint()) {
+		return;
+	}
+	EditorSettings *settings = EditorSettings::get_singleton();
+	if (p_what == EditorSettings::NOTIFICATION_EDITOR_SETTINGS_CHANGED && !settings->check_changed_settings_in_group("mcp/bridge/")) {
+		return;
+	}
+	if (!service) {
+		service = memnew(MCPService);
+		add_child(service);
+	}
+	service->start(EDITOR_GET("mcp/bridge/bind_address"), EDITOR_GET("mcp/bridge/port"), EDITOR_GET("mcp/bridge/require_confirmation"));
+	// Clients need the assigned port before the editor's next layout save.
+	if (settings->get_project_metadata("mcp", "endpoint", "") != service->get_endpoint()) {
+		settings->set_project_metadata("mcp", "endpoint", service->get_endpoint());
+		settings->save_project_metadata();
 	}
 }

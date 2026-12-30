@@ -31,21 +31,13 @@
 
 #include "editor/plugins/editor_plugin.h"
 
-class MCPControlCenter;
 class MCPService;
 
 class MCPBridgeEditorPlugin : public EditorPlugin {
 	GDCLASS(MCPBridgeEditorPlugin, EditorPlugin);
 
-	MCPControlCenter *control_center = nullptr;
 	MCPService *service = nullptr;
 
-	void _start_mcp_service();
-
 protected:
-	static void _bind_methods();
-
-public:
-	MCPBridgeEditorPlugin();
-	~MCPBridgeEditorPlugin();
+	void _notification(int p_what);
 };

@@ -35,20 +35,20 @@
 class MCPService : public Node {
 	GDCLASS(MCPService, Node);
 
-public:
-	enum State {
-		STATE_DISABLED,
-		STATE_RUNNING,
-		STATE_ERROR,
-	};
+	Array public_tools;
+	HashMap<String, bool> tool_requires_confirmation;
 
-	struct ToolDefinition {
-		String name;
-		String description;
-		String permission;
-		String risk;
-		bool requires_confirmation = false;
-	};
+	// One outstanding HTTP request owns the dialog or frame capture.
+	Node *pending_operation = nullptr;
+	Variant pending_request_id;
+	uint64_t pending_deadline = 0;
+	Dictionary pending_review;
+	ObjectID reviewed_scene;
+	String session_token;
+	uint64_t session_deadline = 0;
+	ObjectID revoke_button;
+	CharString response_bytes;
+	int response_offset = 0;
 
 	struct TransactionFile {
 		String path;
@@ -68,13 +68,10 @@ public:
 	PackedByteArray client_buffer;
 	int header_end = -1;
 	String bind_address;
-	String last_error;
-	String activity;
+	int requested_port = 0;
 	Vector<AuditEntry> audit_entries;
 	int port = 0;
-	State state = STATE_DISABLED;
 	int request_count = 0;
-	Vector<ToolDefinition> tool_registry;
 	String transaction_id;
 	String transaction_label;
 	bool require_confirmation = true;
@@ -90,19 +87,24 @@ public:
 	String pending_camera_capture_camera_path;
 	String pending_camera_capture_scene_path;
 
-	void _append_activity(const String &p_message);
 	void _append_audit(const String &p_method, const String &p_outcome, const String &p_detail);
 	void _send_response(int p_status, const Dictionary &p_body);
 	void _handle_request(const String &p_request);
 	Dictionary _make_error(const Variant &p_id, int p_code, const String &p_message) const;
 	Dictionary _handle_rpc(const Dictionary &p_request);
 	Dictionary _make_status_result() const;
-	Array _get_tools() const;
-	const ToolDefinition *_find_tool(const String &p_name) const;
+	void _review_request(const Dictionary &p_request);
+	void _resolve_review(bool p_approved, bool p_trust);
+	void _revoke_session();
+	Dictionary _execute(const Variant &p_id, const String &p_code, bool p_session);
+	void _begin_operation(Node *p_operation, const Variant &p_id, uint64_t p_timeout_ms);
+	void _finish_operation(const Dictionary &p_result, const String &p_error);
+	void _cancel_operation();
+	void _respond(const Dictionary &p_response, const String &p_method);
+	void _flush_response();
 	void _track_transaction_file(const String &p_path);
 	void _refresh_scene_after_mutation(const String &p_scene_path);
 	bool _is_project_path(const String &p_path) const;
-	Dictionary _node_to_dictionary(Node *p_node, bool p_recursive, int p_depth = 0) const;
 	Dictionary _tool_response(const Variant &p_id, const Dictionary &p_result) const;
 	void _clear_client();
 	void _on_camera_screenshot(int64_t p_width, int64_t p_height, const String &p_embedded_path, const Rect2i &p_rect, const String &p_output_path);
@@ -112,20 +114,10 @@ protected:
 	void _notification(int p_what);
 
 public:
-	Error start(const String &p_bind_address, int p_port, bool p_auto_port, bool p_require_confirmation = true);
+	void start(const String &p_bind_address, int p_port, bool p_require_confirmation);
 	void stop();
-	void set_require_confirmation(bool p_required) { require_confirmation = p_required; }
-	bool is_running() const { return state == STATE_RUNNING; }
-	State get_state() const { return state; }
-	String get_last_error() const { return last_error; }
+	bool is_running() const { return server.is_valid() && server->is_listening(); }
 	String get_endpoint() const;
-	String get_activity() const { return activity; }
-	int get_request_count() const { return request_count; }
-	Vector<AuditEntry> get_audit_entries() const { return audit_entries; }
-	void clear_audit_entries() { audit_entries.clear(); }
-	bool has_pending_confirmation() const { return !pending_confirmation_id.is_empty(); }
-	String get_pending_confirmation_id() const { return pending_confirmation_id; }
-	String get_pending_confirmation_tool() const { return pending_confirmation_tool; }
 
 	MCPService();
 	~MCPService();

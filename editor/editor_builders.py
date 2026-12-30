@@ -1,8 +1,17 @@
 """Functions used to generate source files during build time"""
 
+import json
 import os.path
 
 import methods
+
+
+def make_mcp_tools(target, source, env):
+    # Use the same tool contracts for native HTTP and offline stdio discovery.
+    with open(str(source[0]), encoding="utf-8") as catalog:
+        tools = json.dumps(json.load(catalog), separators=(",", ":"))
+    with methods.generated_wrapper(str(target[0])) as file:
+        file.write(f"inline constexpr char mcp_tools_json[] = {json.dumps(tools)};\n")
 
 
 def doc_data_class_path_builder(target, source, env):
