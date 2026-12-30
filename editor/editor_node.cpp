@@ -122,6 +122,9 @@
 #include "editor/plugins/editor_plugin_list.h"
 #include "editor/plugins/editor_resource_conversion_plugin.h"
 #include "editor/plugins/plugin_config_dialog.h"
+#ifdef MCP_BRIDGE_ENABLED
+#include "editor/plugins/mcp/mcp_editor_plugin.h"
+#endif
 #include "editor/project_upgrade/project_upgrade_tool.h"
 #include "editor/run/editor_run.h"
 #include "editor/run/editor_run_bar.h"
@@ -7339,8 +7342,9 @@ void EditorNode::reload_scene(const String &p_path) {
 		return;
 	}
 
-	// Adjust index so tab is back a the previous position.
+	// Restore the tab and the file watcher baseline after reloading from disk.
 	editor_data.move_scene_to_index(editor_data.get_edited_scene_count() - 1, scene_idx);
+	editor_data.set_scene_modified_time(scene_idx, FileAccess::get_modified_time(lpath));
 	EditorUndoRedoManager::get_singleton()->clear_history(editor_data.get_scene_history_id(scene_idx), false);
 
 	// Recover the current tab.
@@ -9636,6 +9640,9 @@ EditorNode::EditorNode() {
 	add_editor_plugin(VersionControlEditorPlugin::get_singleton());
 
 	add_editor_plugin(memnew(AudioBusesEditorPlugin(audio_bus_editor)));
+#ifdef MCP_BRIDGE_ENABLED
+	add_editor_plugin(memnew(MCPBridgeEditorPlugin));
+#endif
 
 	for (int i = 0; i < EditorPlugins::get_plugin_count(); i++) {
 		add_editor_plugin(EditorPlugins::create(i));
