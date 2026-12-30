@@ -4,5 +4,5 @@ from misc.utility.scons_hints import *
 Import("env", "env_modules")
 
 env_cycles = env_modules.Clone()
-env_cycles.Append(CPPPATH=["#../godot-cycles"])
+env_cycles.Append(CPPPATH=["#godot-cycles"])
 env_cycles.add_source_files(env.modules_sources, "*.cpp")

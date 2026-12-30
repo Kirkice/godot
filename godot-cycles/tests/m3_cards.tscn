@@ -1,0 +1,42 @@
+[gd_scene load_steps=6 format=3]
+
+[sub_resource type="Environment" id="Environment_white"]
+background_mode = 1
+background_color = Color(1, 1, 1, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_coral"]
+albedo_color = Color(0.92, 0.38, 0.21, 1)
+metallic_specular = 0.0
+roughness = 0.8
+
+[sub_resource type="QuadMesh" id="QuadMesh_coral"]
+material = SubResource("StandardMaterial3D_coral")
+size = Vector2(3.1, 3.2)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_blue"]
+albedo_color = Color(0.22, 0.61, 0.95, 1)
+metallic_specular = 0.0
+roughness = 0.8
+
+[sub_resource type="QuadMesh" id="QuadMesh_blue"]
+material = SubResource("StandardMaterial3D_blue")
+size = Vector2(3.4, 2.7)
+
+[node name="M3Cards" type="Node3D"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_white")
+
+[node name="Camera3D" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4)
+keep_aspect = 1
+current = true
+fov = 60.0
+
+[node name="Coral" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.05, 0.28, 0)
+mesh = SubResource("QuadMesh_coral")
+
+[node name="Blue" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.96, -0.48, 0)
+mesh = SubResource("QuadMesh_blue")
