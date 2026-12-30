@@ -2967,6 +2967,11 @@
 		<member name="rendering/environment/glow/upscale_mode.mobile" type="int" setter="" getter="" default="0">
 			Lower-end override for [member rendering/environment/glow/upscale_mode] on mobile devices, due to performance concerns or driver support.
 		</member>
+		<member name="rendering/environment/screen_space_reflection/adaptive" type="bool" setter="" getter="" default="false" keywords="SSR">
+			If [code]true[/code], screen-space reflections share one ray per 2×2 group of pixels in regions with similar color, depth, normals, and roughness. This can improve performance at full resolution, but may cause blocky reflections or flickering in motion. With [member rendering/environment/screen_space_reflection/half_size] enabled, the extra analysis may cost more than it saves.
+			Only applies when [member Environment.ssr_enabled] is enabled in the Forward+ renderer.
+			[b]Note:[/b] Changing this property requires a restart to take effect.
+		</member>
 		<member name="rendering/environment/screen_space_reflection/half_size" type="bool" setter="" getter="" default="true" keywords="resolution">
 			If [code]true[/code], screen-space reflections will be rendered at half size and then upscaled before being added to the scene. This is faster but may look pixelated or cause flickering. If [code]false[/code], screen-space reflections will be rendered at full size.
 		</member>
@@ -3594,6 +3599,11 @@
 		</member>
 		<member name="rendering/viewport/transparent_background" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], enables [member Viewport.transparent_bg] on the root viewport. This allows per-pixel transparency to be effective after also enabling [member display/window/size/transparent] and [member display/window/per_pixel_transparency/allowed].
+		</member>
+		<member name="rendering/vrs/debug_view" type="int" setter="" getter="" default="0" keywords="shading rate, SSR, overlay">
+			Displays a color map of shading rates over the 3D view. Choose [b]Overlay[/b] modes to blend it with the scene instead of replacing it.
+			[b]VRS[/b] shows the rates requested by the viewport's shading rate attachment, not measured GPU invocations. Green means 1×1, blue 1×2 or 2×1, yellow 2×2, orange 2×4 or 4×2, red 4×4, magenta 4×8 or 8×4, and violet 8×8. The view is unchanged without a readable attachment.
+			[b]SSR[/b] shows actual ray tracing decisions when [member Environment.ssr_enabled] is enabled in Forward+. Green means one ray per SSR pixel, yellow means one ray shared by 2×2 SSR pixels with [member rendering/environment/screen_space_reflection/adaptive], and black (transparent in overlay mode) means no ray was traced. Rates are relative to the SSR resolution, even with [member rendering/environment/screen_space_reflection/half_size] enabled. Hardware VRS is not required.
 		</member>
 		<member name="rendering/vrs/mode" type="int" setter="" getter="" default="0">
 			Set the default Variable Rate Shading (VRS) mode for the main viewport. See [member Viewport.vrs_mode] to change this at runtime, and [enum Viewport.VRSMode] for possible values.

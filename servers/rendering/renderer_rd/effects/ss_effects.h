@@ -53,6 +53,7 @@
 #define RB_SCOPE_SSIL SNAME("rb_ssil")
 #define RB_SCOPE_SSAO SNAME("rb_ssao")
 #define RB_SCOPE_SSR SNAME("rb_ssr")
+#define RB_SCOPE_SSR_DEBUG SNAME("rb_ssr_debug")
 #define RB_SCOPE_SSCS SNAME("rb_sscs")
 
 #define RB_LINEAR_DEPTH SNAME("linear_depth")
@@ -504,6 +505,7 @@ private:
 		ScreenSpaceReflectionShaderRD ssr_shader;
 		RID ssr_shader_version;
 		PipelineDeferredRD ssr_pipeline;
+		PipelineDeferredRD ssr_debug_pipeline;
 		RID ubo;
 
 		ScreenSpaceReflectionFilterShaderRD filter_shader;

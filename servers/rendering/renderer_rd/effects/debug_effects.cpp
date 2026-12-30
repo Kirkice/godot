@@ -30,6 +30,8 @@
 
 #include "debug_effects.h"
 
+#include "core/config/project_settings.h"
+#include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
@@ -177,6 +179,48 @@ DebugEffects::~DebugEffects() {
 	}
 
 	motion_vectors.shader.version_free(motion_vectors.shader_version);
+	if (shading_rate.shader_version.is_valid()) {
+		shading_rate.shader.version_free(shading_rate.shader_version);
+	}
+}
+
+DebugEffects::ShadingRateView DebugEffects::get_shading_rate_view() {
+	return ShadingRateView(GLOBAL_GET_CACHED(int, "rendering/vrs/debug_view"));
+}
+
+void DebugEffects::draw_shading_rate(RID p_rates, RID p_dest_fb, const Vector2 &p_extent, bool p_density, bool p_multiview, bool p_overlay) {
+	if (shading_rate.shader_version.is_null()) {
+		Vector<String> modes;
+		modes.push_back("\n");
+		modes.push_back("\n#define USE_MULTIVIEW\n");
+		modes.push_back("\n#define DENSITY_MAP\n");
+		modes.push_back("\n#define DENSITY_MAP\n#define USE_MULTIVIEW\n");
+		shading_rate.shader.initialize(modes);
+		if (!RendererCompositorRD::get_singleton()->is_xr_enabled()) {
+			shading_rate.shader.set_variant_enabled(1, false);
+			shading_rate.shader.set_variant_enabled(3, false);
+		}
+		shading_rate.shader_version = shading_rate.shader.version_create();
+		for (int i = 0; i < modes.size(); i++) {
+			if (shading_rate.shader.is_variant_enabled(i)) {
+				shading_rate.pipelines[i].setup(shading_rate.shader.version_get_shader(shading_rate.shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_blend(), 0);
+			}
+		}
+	}
+
+	const int mode = (p_density ? 2 : 0) + (p_multiview ? 1 : 0);
+	RID shader = shading_rate.shader.version_get_shader(shading_rate.shader_version, mode);
+	RID sampler = MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RD::Uniform rates(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ sampler, p_rates }));
+	const float params[4] = { float(p_extent.x), float(p_extent.y), p_overlay ? 0.5f : 1.0f, 0.0f };
+
+	RD *rd = RD::get_singleton();
+	RD::DrawListID draw_list = rd->draw_list_begin(p_dest_fb);
+	rd->draw_list_bind_render_pipeline(draw_list, shading_rate.pipelines[mode].get_render_pipeline(RD::INVALID_ID, rd->framebuffer_get_format(p_dest_fb)));
+	rd->draw_list_bind_uniform_set(draw_list, UniformSetCacheRD::get_singleton()->get_cache(shader, 0, rates), 0);
+	rd->draw_list_set_push_constant(draw_list, params, sizeof(params));
+	rd->draw_list_draw(draw_list, false, 1, 3);
+	rd->draw_list_end();
 }
 
 void DebugEffects::draw_shadow_frustum(RID p_light, const Projection &p_cam_projection, const Transform3D &p_cam_transform, RID p_dest_fb, const Rect2 p_rect) {

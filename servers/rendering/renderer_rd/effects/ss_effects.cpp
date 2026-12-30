@@ -312,8 +312,10 @@ SSEffects::SSEffects() {
 		}
 
 		{
+			const bool adaptive = GLOBAL_GET("rendering/environment/screen_space_reflection/adaptive");
 			Vector<String> ssr_modes;
-			ssr_modes.push_back("\n");
+			ssr_modes.push_back(adaptive ? "\n#define ADAPTIVE_SSR\n" : "\n");
+			ssr_modes.push_back(ssr_modes[0] + "#define DEBUG_SHADING_RATE\n");
 
 			ssr.ssr_shader.initialize(ssr_modes);
 			ssr.ssr_shader_version = ssr.ssr_shader.version_create();
@@ -456,6 +458,7 @@ SSEffects::~SSEffects() {
 			ssr.hiz_pipelines[i].free();
 		}
 		ssr.ssr_pipeline.free();
+		ssr.ssr_debug_pipeline.free();
 		ssr.filter_pipeline.free();
 		ssr.resolve_pipeline.free();
 
@@ -1463,6 +1466,7 @@ void SSEffects::ssr_set_half_size(bool p_half_size) {
 void SSEffects::ssr_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSRRenderBuffers &p_ssr_buffers, const RD::DataFormat p_color_format) {
 	if (p_ssr_buffers.half_size != ssr_half_size) {
 		p_render_buffers->clear_context(RB_SCOPE_SSR);
+		p_render_buffers->clear_context(RB_SCOPE_SSR_DEBUG);
 	}
 
 	Vector2i internal_size = p_render_buffers->get_internal_size();
@@ -1645,12 +1649,17 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 
 	RD::get_singleton()->draw_command_begin_label("SSR Main");
 
-	RID ssr_shader = ssr.ssr_shader.version_get_shader(ssr.ssr_shader_version, 0);
+	const bool debug_rates = p_render_buffers->has_texture(RB_SCOPE_SSR_DEBUG, RB_TEXTURE);
+	RID ssr_shader = ssr.ssr_shader.version_get_shader(ssr.ssr_shader_version, debug_rates ? 1 : 0);
+	if (debug_rates && ssr.ssr_debug_pipeline.get_rid().is_null()) {
+		ssr.ssr_debug_pipeline.create_compute_pipeline(ssr_shader);
+	}
+	RID pipeline = debug_rates ? ssr.ssr_debug_pipeline.get_rid() : ssr.ssr_pipeline.get_rid();
 
 	for (uint32_t v = 0; v < view_count; v++) {
 		RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 
-		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssr.ssr_pipeline.get_rid());
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipeline);
 
 		ScreenSpaceReflectionPushConstant push_constant;
 		push_constant.screen_size[0] = p_ssr_buffers.size.width;
@@ -1680,7 +1689,14 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 		RD::Uniform u_ssr(RD::UNIFORM_TYPE_IMAGE, 3, ssr_texture);
 		RD::Uniform u_mip_level(RD::UNIFORM_TYPE_IMAGE, 4, mip_level_texture);
 		RD::Uniform u_scene_data(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 5, ssr.ubo);
-		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(ssr_shader, 0, u_last_frame, u_hiz, u_normal_roughness, u_ssr, u_mip_level, u_scene_data), 0);
+		RID uniform_set;
+		if (debug_rates) {
+			RD::Uniform u_rates(RD::UNIFORM_TYPE_IMAGE, 6, p_render_buffers->get_texture_slice(RB_SCOPE_SSR_DEBUG, RB_TEXTURE, v, 0));
+			uniform_set = uniform_set_cache->get_cache(ssr_shader, 0, u_last_frame, u_hiz, u_normal_roughness, u_ssr, u_mip_level, u_scene_data, u_rates);
+		} else {
+			uniform_set = uniform_set_cache->get_cache(ssr_shader, 0, u_last_frame, u_hiz, u_normal_roughness, u_ssr, u_mip_level, u_scene_data);
+		}
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
 
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
 		RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_ssr_buffers.size.width, p_ssr_buffers.size.height, 1);

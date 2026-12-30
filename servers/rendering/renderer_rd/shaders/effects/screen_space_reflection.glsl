@@ -11,6 +11,9 @@ layout(set = 0, binding = 1) uniform sampler2D source_hiz;
 layout(set = 0, binding = 2) uniform sampler2D source_normal_roughness;
 layout(rgba16f, set = 0, binding = 3) uniform restrict writeonly image2D output_color;
 layout(r8, set = 0, binding = 4) uniform restrict writeonly image2D output_mip_level;
+#ifdef DEBUG_SHADING_RATE
+layout(r8ui, set = 0, binding = 6) uniform restrict writeonly uimage2D output_rate;
+#endif
 
 layout(set = 0, binding = 5, std140) uniform SceneData {
 	mat4 projection[2];
@@ -94,8 +97,63 @@ vec3 compute_geometric_normal(ivec2 pixel_pos, float depth_c, vec3 view_c, float
 
 #define M_PI 3.14159265359
 
+const float SSR_ROUGHNESS_CUTOFF = 0.7;
+
+float decode_roughness(float packed_roughness) {
+	return min(packed_roughness, 1.0 - packed_roughness) / (127.0 / 255.0);
+}
+
+#ifdef ADAPTIVE_SSR
+shared uint trace_full_tile;
+
+bool can_share_ray(ivec2 pixel, ivec2 origin) {
+	float depth = texelFetch(source_hiz, pixel, 0).x;
+	float ref_depth = texelFetch(source_hiz, origin, 0).x;
+	if (depth == 0.0 || abs(depth - ref_depth) > ref_depth * 0.06) {
+		return false;
+	}
+
+	vec4 nr = texelFetch(source_normal_roughness, pixel, 0);
+	vec4 ref_nr = texelFetch(source_normal_roughness, origin, 0);
+	// Never share across the roughness cutoff where tracing is skipped.
+	if (decode_roughness(nr.w) >= SSR_ROUGHNESS_CUTOFF || any(greaterThan(abs(nr - ref_nr), vec4(0.008)))) {
+		return false;
+	}
+
+	vec3 color = texelFetch(source_last_frame, pixel, 0).rgb;
+	vec3 ref_color = texelFetch(source_last_frame, origin, 0).rgb;
+	return all(lessThanEqual(abs(color - ref_color), 0.035 * (1.0 + abs(ref_color))));
+}
+#endif
+
 void main() {
 	ivec2 pixel_pos = ivec2(gl_GlobalInvocationID.xy);
+
+#ifdef ADAPTIVE_SSR
+	// Keep partial workgroups at full rate. All invocations must reach both barriers together.
+	ivec2 origin = ivec2(gl_WorkGroupID.xy * gl_WorkGroupSize.xy);
+	bool share_ray = false;
+	if (all(lessThanEqual(origin + ivec2(gl_WorkGroupSize.xy), params.screen_size))) {
+		if (gl_LocalInvocationIndex == 0u) {
+			trace_full_tile = 0u;
+		}
+		barrier();
+		if (!can_share_ray(pixel_pos, origin)) {
+			atomicOr(trace_full_tile, 1u);
+		}
+		barrier();
+		share_ray = trace_full_tile == 0u;
+	}
+
+	if (share_ray) {
+		// Pack the 2×2 leaders into consecutive lanes for the ray marching loop.
+		uvec2 grid = gl_WorkGroupSize.xy / 2u;
+		if (gl_LocalInvocationIndex >= grid.x * grid.y) {
+			return;
+		}
+		pixel_pos = origin + 2 * ivec2(gl_LocalInvocationIndex % grid.x, gl_LocalInvocationIndex / grid.x);
+	}
+#endif
 
 	if (any(greaterThanEqual(pixel_pos, params.screen_size))) {
 		return;
@@ -114,15 +172,14 @@ void main() {
 
 		vec4 normal_roughness = texelFetch(source_normal_roughness, pixel_pos, 0);
 		vec3 normal = normalize(normal_roughness.xyz * 2.0 - 1.0);
-		float roughness = normal_roughness.w;
-		if (roughness > 0.5) {
-			roughness = 1.0 - roughness;
-		}
-		roughness /= (127.0 / 255.0);
+		float roughness = decode_roughness(normal_roughness.w);
 
 		// Do not compute SSR for rough materials to improve
 		// performance at the cost of subtle artifacting.
-		if (roughness >= 0.7) {
+		if (roughness >= SSR_ROUGHNESS_CUTOFF) {
+#ifdef DEBUG_SHADING_RATE
+			imageStore(output_rate, pixel_pos, uvec4(255u));
+#endif
 			imageStore(output_color, pixel_pos, vec4(0.0));
 			imageStore(output_mip_level, pixel_pos, vec4(0.0));
 			return;
@@ -324,6 +381,29 @@ void main() {
 		mip_level *= pow(clamp(1.25 - ray_len, 0.0, 1.0), 0.2);
 	}
 
+#ifdef DEBUG_SHADING_RATE
+	// Count attempted traces, including misses. Encode log2(width) << 2 | log2(height).
+	uint rate = should_trace ? 0u : 255u;
+#ifdef ADAPTIVE_SSR
+	if (share_ray) {
+		rate = 5u;
+	}
+#endif
+	imageStore(output_rate, pixel_pos, uvec4(rate));
+#endif
+	vec4 mip = vec4(mip_level / 14.0, 0.0, 0.0, 0.0);
 	imageStore(output_color, pixel_pos, color);
-	imageStore(output_mip_level, pixel_pos, vec4(mip_level / 14.0, 0.0, 0.0, 0.0));
+	imageStore(output_mip_level, pixel_pos, mip);
+#ifdef ADAPTIVE_SSR
+	if (share_ray) {
+		for (int i = 1; i < 4; i++) {
+			ivec2 dst = pixel_pos + ivec2(i & 1, i >> 1);
+			imageStore(output_color, dst, color);
+			imageStore(output_mip_level, dst, mip);
+#ifdef DEBUG_SHADING_RATE
+			imageStore(output_rate, dst, uvec4(rate));
+#endif
+		}
+	}
+#endif
 }

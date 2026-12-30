@@ -1061,6 +1061,15 @@ void RendererSceneRenderRD::_render_buffers_debug_draw(const RenderDataRD *p_ren
 
 	RID render_target = rb->get_render_target();
 
+	const auto rate_view = RendererRD::DebugEffects::get_shading_rate_view();
+	if ((rate_view == RendererRD::DebugEffects::RATE_VRS || rate_view == RendererRD::DebugEffects::RATE_VRS_OVERLAY) && rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
+		const RD::VRSMethod method = RD::get_singleton()->vrs_get_method();
+		if (method == RD::VRS_METHOD_FRAGMENT_SHADING_RATE || method == RD::VRS_METHOD_FRAGMENT_DENSITY_MAP) {
+			const Vector2 extent = Vector2(rb->get_internal_size()) / Vector2(RD::get_singleton()->vrs_get_texel_size());
+			debug_effects->draw_shading_rate(rb->get_texture(RB_SCOPE_VRS, RB_TEXTURE), texture_storage->render_target_get_rd_framebuffer(render_target), extent, method == RD::VRS_METHOD_FRAGMENT_DENSITY_MAP, rb->get_view_count() > 1, rate_view == RendererRD::DebugEffects::RATE_VRS_OVERLAY);
+		}
+	}
+
 	if (debug_draw == RSE::VIEWPORT_DEBUG_DRAW_SHADOW_ATLAS) {
 		if (p_render_data->shadow_atlas.is_valid()) {
 			RID shadow_atlas_texture = RendererRD::LightStorage::get_singleton()->shadow_atlas_get_texture(p_render_data->shadow_atlas);

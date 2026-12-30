@@ -123,6 +123,7 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
 		render_buffers->clear_context(RB_SCOPE_SSIL);
 		render_buffers->clear_context(RB_SCOPE_SSAO);
 		render_buffers->clear_context(RB_SCOPE_SSR);
+		render_buffers->clear_context(RB_SCOPE_SSR_DEBUG);
 		render_buffers->clear_context(RB_SCOPE_SSCS);
 	}
 
@@ -1518,6 +1519,12 @@ void RenderForwardClustered::_process_ssr(Ref<RenderSceneBuffersRD> p_render_buf
 	RENDER_TIMESTAMP("Process SSR");
 
 	ss_effects->ssr_allocate_buffers(p_render_buffers, rb_data->ss_effects_data.ssr, p_render_buffers->get_base_data_format());
+	const auto rate_view = RendererRD::DebugEffects::get_shading_rate_view();
+	if (rate_view == RendererRD::DebugEffects::RATE_SSR || rate_view == RendererRD::DebugEffects::RATE_SSR_OVERLAY) {
+		p_render_buffers->create_texture(RB_SCOPE_SSR_DEBUG, RB_TEXTURE, RD::DATA_FORMAT_R8_UINT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, rb_data->ss_effects_data.ssr.size, p_render_buffers->get_view_count());
+	} else if (p_render_buffers->has_texture(RB_SCOPE_SSR_DEBUG, RB_TEXTURE)) {
+		p_render_buffers->clear_context(RB_SCOPE_SSR_DEBUG);
+	}
 
 	Projection reprojections[RendererSceneRender::MAX_RENDER_VIEWS];
 
@@ -2654,6 +2661,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	if (rb_data.is_valid()) {
 		_render_buffers_debug_draw(p_render_data);
+
+		if (using_ssr && rb->has_texture(RB_SCOPE_SSR_DEBUG, RB_TEXTURE)) {
+			RID dest_fb = RendererRD::TextureStorage::get_singleton()->render_target_get_rd_framebuffer(rb->get_render_target());
+			const bool overlay = RendererRD::DebugEffects::get_shading_rate_view() == RendererRD::DebugEffects::RATE_SSR_OVERLAY;
+			debug_effects->draw_shading_rate(rb->get_texture(RB_SCOPE_SSR_DEBUG, RB_TEXTURE), dest_fb, rb_data->ss_effects_data.ssr.size, false, rb->get_view_count() > 1, overlay);
+		}
 
 		if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_SDFGI && rb->has_custom_data(RB_SCOPE_SDFGI)) {
 			Ref<RendererRD::GI::SDFGI> sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);

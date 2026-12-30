@@ -32,6 +32,7 @@
 
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/shaders/effects/motion_vectors.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/shading_rate_debug.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/shadow_frustum.glsl.gen.h"
 
 namespace RendererRD {
@@ -81,10 +82,27 @@ private:
 		MotionVectorsPushConstant push_constant;
 	} motion_vectors;
 
+	struct {
+		ShadingRateDebugShaderRD shader;
+		RID shader_version;
+		PipelineCacheRD pipelines[4];
+	} shading_rate;
+
 	void _create_frustum_arrays();
 
 protected:
 public:
+	enum ShadingRateView {
+		RATE_DISABLED,
+		RATE_VRS,
+		RATE_VRS_OVERLAY,
+		RATE_SSR,
+		RATE_SSR_OVERLAY,
+	};
+
+	static ShadingRateView get_shading_rate_view();
+	void draw_shading_rate(RID p_rates, RID p_dest_fb, const Vector2 &p_extent, bool p_density, bool p_multiview, bool p_overlay);
+
 	DebugEffects();
 	~DebugEffects();
 

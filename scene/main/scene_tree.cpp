@@ -2177,6 +2177,7 @@ SceneTree::SceneTree() {
 	const int vrs_mode = GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/vrs/mode", PROPERTY_HINT_ENUM, String::utf8("Disabled,Texture,XR")), 0);
 	root->set_vrs_mode(Viewport::VRSMode(vrs_mode));
 	const String vrs_texture_path = String(GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/vrs/texture", PROPERTY_HINT_FILE, "*.bmp,*.png,*.tga,*.webp"), String())).strip_edges();
+	GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/vrs/debug_view", PROPERTY_HINT_ENUM, "Disabled,VRS,VRS Overlay,SSR,SSR Overlay"), 0);
 	if (vrs_mode == 1 && !vrs_texture_path.is_empty()) {
 		Ref<Image> vrs_image;
 		vrs_image.instantiate();
