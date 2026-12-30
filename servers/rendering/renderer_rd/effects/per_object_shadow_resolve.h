@@ -52,6 +52,12 @@ public:
 	};
 
 private:
+	struct PushConstant {
+		float inv_projection[16];
+		float region_offset[2];
+		float region_size[2];
+	};
+
 	struct SliceData {
 		float box_to_clip[16];
 		float view_to_shadow[12];
@@ -72,7 +78,7 @@ public:
 	~PerObjectShadowResolve();
 
 	// Use the corrected, jittered projection that produced p_depth.
-	void draw(RID p_atlas, RID p_depth, RID p_dest_fb, const Projection &p_camera_projection, const Transform3D &p_camera_transform, const LocalVector<Slice> &p_slices);
+	void draw(RID p_atlas, RID p_depth, RID p_dest_fb, const Rect2i &p_region, const Projection &p_camera_projection, const Transform3D &p_camera_transform, const LocalVector<Slice> &p_slices);
 };
 
 } // namespace RendererRD

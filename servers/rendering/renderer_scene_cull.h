@@ -304,19 +304,29 @@ public:
 		// This creates a delay for occlusion culling, which prevents flickering
 		// when jittering the raster occlusion projection.
 		uint64_t occlusion_timeout = 0;
+
+		_FORCE_INLINE_ uint32_t get_visibility_flags() const {
+			return flags & (FLAG_VISIBILITY_DEPENDENCY_NEEDS_CHECK | FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN);
+		}
+
+		_FORCE_INLINE_ bool is_hidden_by_visibility() const {
+			const uint32_t visibility_flags = get_visibility_flags();
+			return visibility_flags == FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE || visibility_flags == FLAG_VISIBILITY_DEPENDENCY_HIDDEN;
+		}
 	};
 
 	struct InstanceVisibilityData {
 		uint64_t viewport_state = 0;
+		uint64_t range_check_pass = 0;
 		int32_t array_index = -1;
 		RSE::VisibilityRangeFadeMode fade_mode = RSE::VISIBILITY_RANGE_FADE_DISABLED;
 		Vector3 position;
+		float children_fade_alpha = 1.0f;
 		Instance *instance = nullptr;
 		float range_begin = 0.0f;
 		float range_end = 0.0f;
 		float range_begin_margin = 0.0f;
 		float range_end_margin = 0.0f;
-		float children_fade_alpha = 1.0f;
 	};
 
 	class VisibilityArray : public BinSortedArray<InstanceVisibilityData> {
@@ -1009,7 +1019,6 @@ public:
 
 	HashMap<uint64_t, PerObjectShadow::Group> per_object_shadow_groups;
 	PerObjectShadow::Frame per_object_shadow_frame;
-	void _collect_object_shadows(Instance *p_light, uint32_t p_light_index, const RendererSceneRender::CameraData &p_camera, uint32_t p_visible_layers, HashSet<RenderGeometryInstance *> *r_excluded);
 
 	InstanceCullResult scene_cull_result;
 	LocalVector<InstanceCullResult> scene_cull_result_threads;
@@ -1159,6 +1168,8 @@ public:
 		uint64_t visibility_viewport_mask;
 	};
 
+	void _collect_object_shadows(Instance *p_light, uint32_t p_light_index, const RendererSceneRender::CameraData &p_camera, const CullData &p_cull_data, HashSet<RenderGeometryInstance *> *r_excluded);
+	_FORCE_INLINE_ bool _visibility_check(const CullData &p_cull_data, const InstanceData &p_instance_data);
 	void _scene_cull_threaded(uint32_t p_thread, CullData *cull_data);
 	void _scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint64_t p_from, uint64_t p_to);
 	static void _scene_particles_set_view_axis(RID p_particles, const Vector3 &p_axis, const Vector3 &p_up_axis);

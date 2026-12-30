@@ -53,6 +53,8 @@ layout(location = 4) flat in vec2 bias_opacity;
 
 layout(push_constant, std430) uniform Params {
 	mat4 inv_projection;
+	vec2 region_offset;
+	vec2 region_size;
 }
 params;
 
@@ -63,7 +65,7 @@ layout(location = 0) out float shadow_mask;
 
 void main() {
 	float depth = texelFetch(scene_depth, ivec2(gl_FragCoord.xy), 0).r;
-	vec2 uv = gl_FragCoord.xy / vec2(textureSize(scene_depth, 0));
+	vec2 uv = (gl_FragCoord.xy - params.region_offset) / params.region_size;
 	vec4 view = params.inv_projection * vec4(uv * 2.0 - 1.0, depth, 1.0);
 	vec3 shadow = vec4(view.xyz / view.w, 1.0) * view_to_shadow;
 	// Compute derivatives before discarding any lanes. On sloping surfaces each

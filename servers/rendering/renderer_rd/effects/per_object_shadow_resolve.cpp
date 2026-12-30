@@ -61,11 +61,11 @@ PerObjectShadowResolve::~PerObjectShadowResolve() {
 	shader.version_free(shader_version);
 }
 
-void PerObjectShadowResolve::draw(RID p_atlas, RID p_depth, RID p_dest_fb, const Projection &p_camera_projection, const Transform3D &p_camera_transform, const LocalVector<Slice> &p_slices) {
+void PerObjectShadowResolve::draw(RID p_atlas, RID p_depth, RID p_dest_fb, const Rect2i &p_region, const Projection &p_camera_projection, const Transform3D &p_camera_transform, const LocalVector<Slice> &p_slices) {
 	ERR_FAIL_COND(p_slices.size() > MAX_SLICES);
 	RD *rd = RD::get_singleton();
 	if (p_slices.is_empty()) {
-		rd->draw_list_begin(p_dest_fb, RD::DRAW_CLEAR_COLOR_0, clear_colors);
+		rd->draw_list_begin(p_dest_fb, RD::DRAW_CLEAR_COLOR_0, clear_colors, 0.0f, 0u, p_region);
 		rd->draw_list_end();
 		return;
 	}
@@ -96,8 +96,12 @@ void PerObjectShadowResolve::draw(RID p_atlas, RID p_depth, RID p_dest_fb, const
 	}
 	rd->buffer_update(slice_buffer, 0, sizeof(SliceData) * p_slices.size(), data);
 
-	float inv_projection[16];
-	MaterialStorage::store_camera(p_camera_projection.inverse(), inv_projection);
+	PushConstant push_constant;
+	MaterialStorage::store_camera(p_camera_projection.inverse(), push_constant.inv_projection);
+	push_constant.region_offset[0] = p_region.position.x;
+	push_constant.region_offset[1] = p_region.position.y;
+	push_constant.region_size[0] = p_region.size.x;
+	push_constant.region_size[1] = p_region.size.y;
 	RID sampler = MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RD::Uniform u_slices(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 0, slice_buffer);
 	RD::Uniform u_depth;
@@ -112,10 +116,10 @@ void PerObjectShadowResolve::draw(RID p_atlas, RID p_depth, RID p_dest_fb, const
 	u_atlas.append_id(p_atlas);
 	RID uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader.version_get_shader(shader_version, 0), 0, u_slices, u_depth, u_atlas);
 
-	RD::DrawListID draw_list = rd->draw_list_begin(p_dest_fb, RD::DRAW_CLEAR_COLOR_0, clear_colors);
+	RD::DrawListID draw_list = rd->draw_list_begin(p_dest_fb, RD::DRAW_CLEAR_COLOR_0, clear_colors, 0.0f, 0u, p_region);
 	rd->draw_list_bind_render_pipeline(draw_list, pipeline.get_render_pipeline(RD::INVALID_ID, rd->framebuffer_get_format(p_dest_fb)));
 	rd->draw_list_bind_uniform_set(draw_list, uniform_set, 0);
-	rd->draw_list_set_push_constant(draw_list, inv_projection, sizeof(inv_projection));
+	rd->draw_list_set_push_constant(draw_list, &push_constant, sizeof(push_constant));
 	rd->draw_list_draw(draw_list, false, p_slices.size(), 36);
 	rd->draw_list_end();
 }

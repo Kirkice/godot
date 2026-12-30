@@ -78,6 +78,7 @@ void RenderForwardClustered::_render_object_shadows(RenderDataRD *p_render_data)
 	const Ref<RenderSceneBuffersRD> &rb = p_render_data->render_buffers;
 	const RenderSceneDataRD *scene = p_render_data->scene_data;
 	const Size2i size = rb->get_internal_size();
+	const Rect2i region = p_render_data->render_region == Rect2i() ? Rect2i(Point2i(), size) : p_render_data->render_region;
 	if (!object_shadow_resolve) {
 		object_shadow_resolve = memnew(Resolve);
 		object_shadow_instances.set_page_pool(&object_shadow_pool);
@@ -114,8 +115,8 @@ void RenderForwardClustered::_render_object_shadows(RenderDataRD *p_render_data)
 		}
 		const Shadow *selected = frame.projections.ptr() + begin;
 		const uint32_t count = cursor - begin;
-		if (!pack_slices(selected, count, size.y, 1024, object_shadow_slices)) {
-			pack_slices(selected, count, size.y, 512, object_shadow_slices);
+		if (!pack_slices(selected, count, region.size.y, 1024, object_shadow_slices)) {
+			pack_slices(selected, count, region.size.y, 512, object_shadow_slices);
 		}
 
 		RENDER_TIMESTAMP("Per-Object Shadow Depth");
@@ -137,7 +138,7 @@ void RenderForwardClustered::_render_object_shadows(RenderDataRD *p_render_data)
 		RENDER_TIMESTAMP("Per-Object Shadow Resolve");
 		for (uint32_t v = 0; v < scene->view_count; v++) {
 			const RID target = rb->get_texture_slice(RB_SCOPE_OBJECT_SHADOW, RB_OBJECT_SHADOW_MASK, layer * scene->view_count + v, 0);
-			object_shadow_resolve->draw(atlas, rb->get_depth_texture(v), FramebufferCacheRD::get_singleton()->get_cache(target), scene->get_view_projection(v), scene->cam_transform, object_shadow_slices);
+			object_shadow_resolve->draw(atlas, rb->get_depth_texture(v), FramebufferCacheRD::get_singleton()->get_cache(target), region, scene->get_view_projection(v), scene->cam_transform, object_shadow_slices);
 		}
 	}
 }
