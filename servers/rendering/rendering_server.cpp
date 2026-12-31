@@ -3881,20 +3881,20 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/anti_aliasing/quality/use_debanding", false);
 
 	{
-		const int mode = GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss", PROPERTY_HINT_ENUM, "Disabled,DLAA,DLAA + DLSS 5 Neural Rendering"), 0);
-		GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss_backend", PROPERTY_HINT_ENUM, "Auto,Official (RTX 50),Community (RTX 40)"), 0);
-		const int resolution = GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss_resolution", PROPERTY_HINT_ENUM, "Auto,Native (100%),75%,50%"), 0);
+		const int mode = GLOBAL_DEF_RST_BASIC(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss", PROPERTY_HINT_ENUM, "Disabled,DLAA,DLAA + DLSS 5 Neural Rendering"), 0);
+		GLOBAL_DEF_RST_BASIC(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss_backend", PROPERTY_HINT_ENUM, "Auto,Official (RTX 50),Community (RTX 40)"), 0);
+		const int resolution = GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss_resolution", PROPERTY_HINT_ENUM, "Auto,Native (100%),75%,50%"), 0);
 		const RenderingServerTypes::DLSSNRSettings defaults;
-		const int passes = GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss_passes", PROPERTY_HINT_RANGE, "1,3,1"), defaults.passes);
-		const float model_intensity = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_model_intensity", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), defaults.intensity);
-		const float local_structure = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_local_structure", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), defaults.local_structure);
-		const float local_tone = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_local_tone", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), defaults.local_tone);
-		const float skin_structure = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_skin_structure", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), defaults.skin_structure);
-		const bool auto_mask = GLOBAL_DEF("rendering/anti_aliasing/quality/nvidia_dlss_auto_mask", defaults.auto_mask);
-		const float intensity = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_intensity", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 1.0);
-		const float color_strength = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_color_strength", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 1.0);
-		const float detail_strength = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_detail_strength", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 1.0);
-		const int debug = GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss_debug", PROPERTY_HINT_ENUM, "Off,Split,Original,Raw NR"), 0);
+		const int passes = GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss_passes", PROPERTY_HINT_RANGE, "1,3,1"), defaults.passes);
+		const float model_intensity = GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_model_intensity", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), defaults.intensity);
+		const float local_structure = GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_local_structure", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), defaults.local_structure);
+		const float local_tone = GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_local_tone", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), defaults.local_tone);
+		const float skin_structure = GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_skin_structure", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), defaults.skin_structure);
+		const bool auto_mask = GLOBAL_DEF_BASIC("rendering/anti_aliasing/quality/nvidia_dlss_auto_mask", defaults.auto_mask);
+		const float intensity = GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_intensity", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 1.0);
+		const float color_strength = GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_color_strength", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 1.0);
+		const float detail_strength = GLOBAL_DEF_BASIC(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_detail_strength", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 1.0);
+		const int debug = GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss_debug", PROPERTY_HINT_ENUM, "Off,Split,Original,Raw NR"), 0);
 
 		set_dlss_neural_rendering_enabled(mode == 2);
 		set_dlss_neural_rendering_resolution(resolution);
