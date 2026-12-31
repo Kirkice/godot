@@ -114,6 +114,10 @@ static Vector<String> _get_hierarchy(const String &p_class_name) {
 }
 
 void ScriptCreateDialog::_notification(int p_what) {
+	if (!language_menu) {
+		return;
+	}
+
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
 			String last_language = EditorSettings::get_singleton()->get_project_metadata("script_setup", "last_selected_language", "");
@@ -124,8 +128,6 @@ void ScriptCreateDialog::_notification(int p_what) {
 						break;
 					}
 				}
-			} else {
-				language_menu->select(default_language);
 			}
 			is_using_templates = EDITOR_GET("_script_setup_use_script_templates");
 			use_templates->set_pressed(is_using_templates);
@@ -196,6 +198,10 @@ String ScriptCreateDialog::_adjust_file_path(const String &p_base_path) const {
 }
 
 void ScriptCreateDialog::config(const String &p_base_name, const String &p_base_path, bool p_built_in_enabled, bool p_load_enabled) {
+	if (!language_menu) {
+		return;
+	}
+
 	parent_name->set_text(p_base_name);
 	parent_name->deselect();
 	built_in_name->set_text("");
@@ -341,6 +347,10 @@ void ScriptCreateDialog::_template_changed(int p_template) {
 }
 
 void ScriptCreateDialog::ok_pressed() {
+	if (!language_menu) {
+		return;
+	}
+
 	if (missing_base_dir) {
 		String path = file_path->get_text();
 		Error err = EditorFileSystem::get_singleton()->make_dir_recursive(path.strip_edges().get_base_dir());
@@ -855,6 +865,13 @@ void ScriptCreateDialog::_bind_methods() {
 }
 
 ScriptCreateDialog::ScriptCreateDialog() {
+	set_title(TTR("Attach Node Script"));
+	if (ScriptServer::get_language_count() == 0) {
+		set_text(TTR("No Scripting Languages Available"));
+		get_ok_button()->set_disabled(true);
+		return;
+	}
+
 	if (EditorSettings::get_singleton()) {
 		EDITOR_DEF("_script_setup_templates_dictionary", Dictionary());
 		EDITOR_DEF("_script_setup_use_script_templates", true);
@@ -897,26 +914,8 @@ ScriptCreateDialog::ScriptCreateDialog() {
 	gc->add_child(memnew(Label(TTR("Language:"))));
 	gc->add_child(language_menu);
 
-	default_language = -1;
 	for (int i = 0; i < ScriptServer::get_language_count(); i++) {
-		String lang = ScriptServer::get_language(i)->get_name();
-		language_menu->add_item(lang);
-		if (lang == "GDScript") {
-			default_language = i;
-		}
-	}
-	if (ScriptServer::get_language_count() == 0) {
-		// Edge Case 1: No scripting languages exist at all.
-		get_ok_button()->set_disabled(true); // Explicitly disable the confirmation button to prevent downstream crashes.
-		language_menu->set_disabled(true);
-		language_menu->set_auto_translate_mode(AUTO_TRANSLATE_MODE_ALWAYS);
-		language_menu->add_item(TTR("No Scripting Languages Available"));
-	} else if (default_language >= 0) {
-		// Normal Case: GDScript is available, select it.
-		language_menu->select(default_language);
-	} else {
-		// Edge Case 2: Languages exist (like C#), but GDScript is disabled.
-		language_menu->select(0);
+		language_menu->add_item(ScriptServer::get_language(i)->get_name());
 	}
 
 	language_menu->connect(SceneStringName(item_selected), callable_mp(this, &ScriptCreateDialog::_language_changed));
@@ -1030,5 +1029,4 @@ ScriptCreateDialog::ScriptCreateDialog() {
 	add_child(alert);
 
 	set_hide_on_ok(false);
-	set_title(TTR("Attach Node Script"));
 }

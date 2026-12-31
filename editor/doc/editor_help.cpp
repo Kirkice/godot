@@ -56,23 +56,14 @@
 #include "editor/inspector/editor_property_name_processor.h"
 #include "editor/script/script_editor_navigation_marker.h"
 #include "editor/script/script_editor_plugin.h"
-#include "editor/script/syntax_highlighters.h"
 #include "editor/settings/editor_settings.h"
 #include "editor/themes/editor_scale.h"
 #include "editor/themes/editor_theme_manager.h"
 #include "scene/gui/line_edit.h"
 #include "servers/display/display_server.h"
 
-#include "modules/modules_enabled.gen.h" // For gdscript, mono.
-
-// For syntax highlighting.
-#ifdef MODULE_GDSCRIPT_ENABLED
-#include "modules/gdscript/editor/gdscript_highlighter.h"
-#include "modules/gdscript/gdscript.h"
-#endif
-
-// For syntax highlighting.
 #ifdef MODULE_MONO_ENABLED
+#include "editor/script/syntax_highlighters.h"
 #include "modules/mono/csharp_script.h"
 #endif
 
@@ -1139,7 +1130,7 @@ void EditorHelp::_update_doc() {
 		_push_normal_font();
 		class_desc->push_color(theme_cache.text_color);
 
-		class_desc->append_text("[b]" + TTR("Note:") + "[/b] " + vformat(TTR("There are notable differences when using this API with C#. See [url=%s]C# API differences to GDScript[/url] for more information."), csharp_differences_url));
+		class_desc->append_text("[b]" + TTR("Note:") + "[/b] " + vformat(TTR("There are notable differences when using this API with C#. See [url=%s]C# API differences[/url] for more information."), csharp_differences_url));
 
 		class_desc->pop(); // color
 		_pop_normal_font();
@@ -1613,7 +1604,7 @@ void EditorHelp::_update_doc() {
 
 				_add_type(argument.type, argument.enumeration, argument.is_bitfield);
 
-				// Signals currently do not support default argument values, neither the core nor GDScript.
+				// Signals currently do not support default argument values.
 				// This code is just for completeness.
 				if (!argument.default_value.is_empty()) {
 					class_desc->push_color(theme_cache.symbol_color);
@@ -2474,15 +2465,48 @@ void EditorHelp::_emit_request_save_new_history(const Dictionary &p_state) {
 	emit_signal(SNAME("_request_save_new_history"), p_state);
 }
 
-static void _add_text_to_rt(const String &p_bbcode, RichTextLabel *p_rt, const Control *p_owner_node, const String &p_class) {
-	bool is_native = false;
-	{
-		const DocData::ClassDoc *E = EditorHelp::get_doc(p_class);
-		if (E && !E->is_script_doc) {
-			is_native = true;
-		}
-	}
+static String _unwrap_codeblocks(const String &p_bbcode) {
+	return p_bbcode.replace("[codeblocks]\n", "").replace("\n[/codeblocks]", "").replace("[codeblocks]", "").replace("[/codeblocks]", "");
+}
 
+struct HelpCodeBlock {
+	String language;
+	int end = 0;
+	bool visible = true;
+
+	// Consume the entire block so brackets in the source aren't parsed as markup.
+	bool parse(const String &p_bbcode, const String &p_tag, int p_start, int &r_pos) {
+		const String name = p_tag.get_slicec(' ', 0);
+		if (name == "codeblock") {
+			const int lang_pos = p_tag.rfind(" lang=");
+			if (lang_pos >= 0) {
+				language = p_tag.substr(lang_pos + 6).get_slicec(' ', 0).unquote();
+			}
+		} else if (name == "gdscript" || name == "csharp" || name == "rust") {
+			language = name;
+		} else {
+			return false;
+		}
+
+		const String closing_tag = "[/" + name + "]";
+		end = p_bbcode.find(closing_tag, p_start);
+		if (end < 0) {
+			return false;
+		}
+		r_pos = end + closing_tag.length();
+
+		visible = language != "gdscript";
+#ifndef MODULE_MONO_ENABLED
+		visible = visible && language != "csharp";
+#endif
+		if (!visible && r_pos < p_bbcode.length() && p_bbcode[r_pos] == '\n') {
+			r_pos++;
+		}
+		return true;
+	}
+};
+
+static void _add_text_to_rt(const String &p_bbcode, RichTextLabel *p_rt, const Control *p_owner_node, const String &p_class) {
 	const bool using_space_indent = int(EDITOR_GET("text_editor/behavior/indent/type")) == 1;
 	const int indent_size = MAX(1, int(EDITOR_GET("text_editor/behavior/indent/size")));
 
@@ -2519,62 +2543,7 @@ static void _add_text_to_rt(const String &p_bbcode, RichTextLabel *p_rt, const C
 	const Color kbd_bg_color = p_owner_node->get_theme_color(SNAME("kbd_bg_color"), SNAME("EditorHelp"));
 	const Color param_bg_color = p_owner_node->get_theme_color(SNAME("param_bg_color"), SNAME("EditorHelp"));
 
-	String bbcode = p_bbcode.dedent().remove_chars("\r").strip_edges();
-
-	// Select the correct code examples.
-	switch ((int)EDITOR_GET("text_editor/help/class_reference_examples")) {
-		case 0: // GDScript
-			bbcode = bbcode.replace("[gdscript", "[codeblock lang=gdscript"); // Tag can have extra arguments.
-			bbcode = bbcode.replace("[/gdscript]", "[/codeblock]");
-
-			for (int pos = bbcode.find("[csharp"); pos != -1; pos = bbcode.find("[csharp")) {
-				int end_pos = bbcode.find("[/csharp]");
-				if (end_pos == -1) {
-					WARN_PRINT("Unclosed [csharp] block or parse fail in code (search for tag errors)");
-					break;
-				}
-
-				bbcode = bbcode.left(pos) + bbcode.substr(end_pos + 9); // 9 is length of "[/csharp]".
-				while (bbcode[pos] == '\n') {
-					bbcode = bbcode.left(pos) + bbcode.substr(pos + 1);
-				}
-			}
-			break;
-		case 1: // C#
-			bbcode = bbcode.replace("[csharp", "[codeblock lang=csharp"); // Tag can have extra arguments.
-			bbcode = bbcode.replace("[/csharp]", "[/codeblock]");
-
-			for (int pos = bbcode.find("[gdscript"); pos != -1; pos = bbcode.find("[gdscript")) {
-				int end_pos = bbcode.find("[/gdscript]");
-				if (end_pos == -1) {
-					WARN_PRINT("Unclosed [gdscript] block or parse fail in code (search for tag errors)");
-					break;
-				}
-
-				bbcode = bbcode.left(pos) + bbcode.substr(end_pos + 11); // 11 is length of "[/gdscript]".
-				while (bbcode[pos] == '\n') {
-					bbcode = bbcode.left(pos) + bbcode.substr(pos + 1);
-				}
-			}
-			break;
-		case 2: // GDScript and C#
-			bbcode = bbcode.replace("[csharp", "[b]C#:[/b]\n[codeblock lang=csharp"); // Tag can have extra arguments.
-			bbcode = bbcode.replace("[gdscript", "[b]GDScript:[/b]\n[codeblock lang=gdscript"); // Tag can have extra arguments.
-
-			bbcode = bbcode.replace("[/csharp]", "[/codeblock]");
-			bbcode = bbcode.replace("[/gdscript]", "[/codeblock]");
-			break;
-	}
-
-	// Remove codeblocks (they would be printed otherwise).
-	bbcode = bbcode.replace("[codeblocks]\n", "");
-	bbcode = bbcode.replace("\n[/codeblocks]", "");
-	bbcode = bbcode.replace("[codeblocks]", "");
-	bbcode = bbcode.replace("[/codeblocks]", "");
-
-	// Remove `\n` here because it doesn't look nice.
-	// Will be compensated when parsing `[/codeblock]`.
-	bbcode = bbcode.replace("[/codeblock]\n", "[/codeblock]");
+	const String bbcode = _unwrap_codeblocks(p_bbcode.dedent().remove_chars("\r").strip_edges());
 
 	List<String> tag_stack;
 
@@ -2602,6 +2571,7 @@ static void _add_text_to_rt(const String &p_bbcode, RichTextLabel *p_rt, const C
 		}
 
 		const String tag = bbcode.substr(brk_pos + 1, brk_end - brk_pos - 1);
+		HelpCodeBlock block;
 
 		if (tag.begins_with("/")) {
 			bool tag_ok = tag_stack.size() && tag_stack.front()->get() == tag.substr(1);
@@ -2750,13 +2720,11 @@ static void _add_text_to_rt(const String &p_bbcode, RichTextLabel *p_rt, const C
 			p_rt->pop(); // font
 
 			pos = end_pos + 7; // `len("[/code]")`.
-		} else if (tag == "codeblock" || tag.begins_with("codeblock ")) {
-			int end_pos = bbcode.find("[/codeblock]", brk_end + 1);
-			if (end_pos < 0) {
-				end_pos = bbcode.length();
+		} else if (block.parse(bbcode, tag, brk_end + 1, pos)) {
+			if (!block.visible) {
+				continue;
 			}
-
-			const String codeblock_text = bbcode.substr(brk_end + 1, end_pos - (brk_end + 1)).strip_edges();
+			const String codeblock_text = bbcode.substr(brk_end + 1, block.end - (brk_end + 1)).strip_edges();
 
 			String codeblock_copy_text = codeblock_text;
 			if (using_space_indent) {
@@ -2779,15 +2747,6 @@ static void _add_text_to_rt(const String &p_bbcode, RichTextLabel *p_rt, const C
 				codeblock_copy_text = builder.as_string();
 			}
 
-			String lang;
-			const PackedStringArray args = tag.trim_prefix("codeblock").split(" ", false);
-			for (int i = args.size() - 1; i >= 0; i--) {
-				if (args[i].begins_with("lang=")) {
-					lang = args[i].trim_prefix("lang=");
-					break;
-				}
-			}
-
 			// Use monospace font with darkened background color to make code easier to distinguish from other text.
 			// Use a single-column table with cell row background color instead of `[bgcolor]`.
 			// This makes the background color highlight cover the entire block, rather than individual lines.
@@ -2801,25 +2760,14 @@ static void _add_text_to_rt(const String &p_bbcode, RichTextLabel *p_rt, const C
 			p_rt->set_cell_padding(Rect2(10 * EDSCALE, 10 * EDSCALE, 10 * EDSCALE, 10 * EDSCALE));
 			p_rt->push_color(code_dark_color);
 
-			bool codeblock_printed = false;
-
-#ifdef MODULE_GDSCRIPT_ENABLED
-			if (!codeblock_printed && (lang.is_empty() || lang == "gdscript")) {
-				EditorHelpHighlighter::get_singleton()->highlight(p_rt, EditorHelpHighlighter::LANGUAGE_GDSCRIPT, codeblock_text, is_native);
-				codeblock_printed = true;
-			}
-#endif
-
 #ifdef MODULE_MONO_ENABLED
-			if (!codeblock_printed && lang == "csharp") {
-				EditorHelpHighlighter::get_singleton()->highlight(p_rt, EditorHelpHighlighter::LANGUAGE_CSHARP, codeblock_text, is_native);
-				codeblock_printed = true;
-			}
+			if (block.language == "csharp") {
+				const DocData::ClassDoc *doc = EditorHelp::get_doc(p_class);
+				EditorHelpHighlighter::get_singleton()->highlight(p_rt, codeblock_text, doc && !doc->is_script_doc);
+			} else
 #endif
-
-			if (!codeblock_printed) {
+			{
 				p_rt->add_text(_fix_newlines(codeblock_text));
-				codeblock_printed = true;
 			}
 
 			p_rt->pop(); // color
@@ -2839,9 +2787,9 @@ static void _add_text_to_rt(const String &p_bbcode, RichTextLabel *p_rt, const C
 			p_rt->pop(); // font_size
 			p_rt->pop(); // font
 
-			pos = end_pos + 12; // `len("[/codeblock]")`.
-
-			// Compensate for `\n` removed before the loop.
+			if (pos < bbcode.length() && bbcode[pos] == '\n') {
+				pos++;
+			}
 			if (pos < bbcode.length()) {
 				if (bbcode.substr(pos, 10) == "[codeblock") {
 					// `\n` starts a new paragraph, `\r` just adds a break to existing one.
@@ -3116,7 +3064,11 @@ void EditorHelp::_load_doc_thread(void *p_udata) {
 		callable_mp_static(&EditorHelp::_gen_extensions_docs).call_deferred();
 	} else {
 		// We have to go back to the main thread to start from scratch, bypassing any possibly existing cache.
-		callable_mp_static(&EditorHelp::generate_doc).call_deferred(false, use_script_cache);
+		callable_mp_static(+[](bool p_use_script_cache) {
+			if (doc) {
+				generate_doc(false, p_use_script_cache);
+			}
+		}).call_deferred(use_script_cache);
 	}
 
 	OS::get_singleton()->benchmark_end_measure("EditorHelp", vformat("Generate Documentation (Run %d)", doc_generation_count));
@@ -3156,6 +3108,11 @@ void EditorHelp::_gen_doc_thread(void *p_udata) {
 }
 
 void EditorHelp::_gen_extensions_docs() {
+	// A short --import can destroy EditorNode before the main thread drains
+	// the last callbacks queued by the documentation worker.
+	if (!doc) {
+		return;
+	}
 	doc->generate((DocTools::GENERATE_FLAG_SKIP_BASIC_TYPES | DocTools::GENERATE_FLAG_EXTENSION_CLASSES_ONLY));
 
 	// Append extra doc data, as it gets overridden by the generation step.
@@ -3168,6 +3125,9 @@ static void _load_script_doc_cache(bool p_changes) {
 }
 
 void EditorHelp::load_script_doc_cache() {
+	if (!doc) {
+		return;
+	}
 	if (!ProjectSettings::get_singleton()->is_project_loaded()) {
 		print_verbose("Skipping loading script doc cache since no project is open.");
 		return;
@@ -3242,6 +3202,9 @@ static void _regenerate_script_doc_cache(bool p_changes) {
 }
 
 void EditorHelp::regenerate_script_doc_cache() {
+	if (!doc) {
+		return;
+	}
 	if (EditorFileSystem::get_singleton()->is_scanning()) {
 		// Wait until EditorFileSystem scanning is complete to use updated filesystem structure.
 		EditorFileSystem::get_singleton()->connect(SNAME("sources_changed"), callable_mp_static(_regenerate_script_doc_cache), CONNECT_ONE_SHOT);
@@ -3362,7 +3325,7 @@ void EditorHelp::_notification(int p_what) {
 			if (EditorSettings::get_singleton()->check_changed_settings_in_group("text_editor/help")) {
 				need_update = true;
 			}
-#if defined(MODULE_GDSCRIPT_ENABLED) || defined(MODULE_MONO_ENABLED)
+#ifdef MODULE_MONO_ENABLED
 			if (!need_update && EditorSettings::get_singleton()->check_changed_settings_in_group("text_editor/theme/highlighting")) {
 				need_update = true;
 			}
@@ -4560,6 +4523,7 @@ String EditorHelpBit::get_as_plain_text(const String &p_symbol, const String &p_
 		return String();
 	}
 
+	bbcode = _unwrap_codeblocks(bbcode);
 	DocTools *doc = EditorHelp::get_doc_data();
 
 	StringBuilder output;
@@ -4592,6 +4556,7 @@ String EditorHelpBit::get_as_plain_text(const String &p_symbol, const String &p_
 		}
 
 		String tag = bbcode.substr(brk_pos + 1, brk_end - brk_pos - 1);
+		HelpCodeBlock block;
 
 		if (tag.begins_with("/")) {
 			bool tag_ok = tag_stack.size() && tag_stack.front()->get() == tag.substr(1);
@@ -4615,20 +4580,10 @@ String EditorHelpBit::get_as_plain_text(const String &p_symbol, const String &p_
 			}
 			output.append(link_tag + " '" + link_target + "'");
 			pos = brk_end + 1;
-		} else if (tag == "codeblocks") {
-			pos = brk_end + 1;
-			tag_stack.push_front(tag);
-		} else if (tag == "codeblock" || tag.begins_with("codeblock ")) {
-			pos = brk_end + 1;
-			tag_stack.push_front("codeblock");
-		} else if (tag.begins_with("gdscript")) {
-			pos = brk_end + 1;
-			output.append("GDScript:\n");
-			tag_stack.push_front("gdscript");
-		} else if (tag.begins_with("csharp")) {
-			pos = brk_end + 1;
-			output.append("C#:\n");
-			tag_stack.push_front("csharp");
+		} else if (block.parse(bbcode, tag, brk_end + 1, pos)) {
+			if (block.visible) {
+				output.append(bbcode.substr(brk_end + 1, block.end - (brk_end + 1)));
+			}
 		} else if (tag == "b") {
 			pos = brk_end + 1;
 			tag_stack.push_front(tag);
@@ -5174,6 +5129,7 @@ EditorHelpBitTooltip::EditorHelpBitTooltip(Control *p_target, bool p_shortcut) {
 	set_process_internal(true);
 }
 
+#ifdef MODULE_MONO_ENABLED
 /// EditorHelpHighlighter ///
 
 EditorHelpHighlighter *EditorHelpHighlighter::singleton = nullptr;
@@ -5193,41 +5149,23 @@ EditorHelpHighlighter *EditorHelpHighlighter::get_singleton() {
 	return singleton;
 }
 
-EditorHelpHighlighter::HighlightData EditorHelpHighlighter::_get_highlight_data(Language p_language, const String &p_source, bool p_use_cache) {
-	switch (p_language) {
-		case LANGUAGE_GDSCRIPT:
-#ifndef MODULE_GDSCRIPT_ENABLED
-			ERR_FAIL_V_MSG(HighlightData(), "GDScript module is disabled.");
-#endif
-			break;
-		case LANGUAGE_CSHARP:
-#ifndef MODULE_MONO_ENABLED
-			ERR_FAIL_V_MSG(HighlightData(), "Mono module is disabled.");
-#endif
-			break;
-		default:
-			ERR_FAIL_V_MSG(HighlightData(), "Invalid parameter \"p_language\".");
-	}
-
+EditorHelpHighlighter::HighlightData EditorHelpHighlighter::_get_highlight_data(const String &p_source, bool p_use_cache) {
 	if (p_use_cache) {
-		const HashMap<String, HighlightData>::ConstIterator E = highlight_data_caches[p_language].find(p_source);
+		const HashMap<String, HighlightData>::ConstIterator E = highlight_data_cache.find(p_source);
 		if (E) {
 			return E->value;
 		}
 	}
 
-	text_edits[p_language]->set_text(p_source);
-	if (scripts[p_language].is_valid()) { // See GH-89610.
-		scripts[p_language]->set_source_code(p_source);
-	}
-	highlighters[p_language]->_update_cache();
+	text_edit->set_text(p_source);
+	highlighter->_update_cache();
 
 	HighlightData result;
 
 	int source_offset = 0;
 	int result_index = 0;
-	for (int i = 0; i < text_edits[p_language]->get_line_count(); i++) {
-		const Dictionary dict = highlighters[p_language]->_get_line_syntax_highlighting_impl(i);
+	for (int i = 0; i < text_edit->get_line_count(); i++) {
+		const Dictionary dict = highlighter->_get_line_syntax_highlighting_impl(i);
 
 		result.resize(result.size() + dict.size());
 
@@ -5244,20 +5182,20 @@ EditorHelpHighlighter::HighlightData EditorHelpHighlighter::_get_highlight_data(
 			result_index++;
 		}
 
-		source_offset += text_edits[p_language]->get_line(i).length() + 1; // Plus newline.
+		source_offset += text_edit->get_line(i).length() + 1; // Plus newline.
 	}
 
 	if (p_use_cache) {
-		highlight_data_caches[p_language][p_source] = result;
+		highlight_data_cache[p_source] = result;
 	}
 
 	return result;
 }
 
-void EditorHelpHighlighter::highlight(RichTextLabel *p_rich_text_label, Language p_language, const String &p_source, bool p_use_cache) {
+void EditorHelpHighlighter::highlight(RichTextLabel *p_rich_text_label, const String &p_source, bool p_use_cache) {
 	ERR_FAIL_NULL(p_rich_text_label);
 
-	const HighlightData highlight_data = _get_highlight_data(p_language, p_source, p_use_cache);
+	const HighlightData highlight_data = _get_highlight_data(p_source, p_use_cache);
 
 	if (!highlight_data.is_empty()) {
 		for (int i = 1; i < highlight_data.size(); i++) {
@@ -5276,68 +5214,25 @@ void EditorHelpHighlighter::highlight(RichTextLabel *p_rich_text_label, Language
 }
 
 void EditorHelpHighlighter::clear_cache() {
-	const Color text_color = EDITOR_GET("text_editor/theme/highlighting/text_color");
-
-#ifdef MODULE_GDSCRIPT_ENABLED
-	highlight_data_caches[LANGUAGE_GDSCRIPT].clear();
-	text_edits[LANGUAGE_GDSCRIPT]->add_theme_color_override(SceneStringName(font_color), text_color);
-#endif
-
-#ifdef MODULE_MONO_ENABLED
-	highlight_data_caches[LANGUAGE_CSHARP].clear();
-	text_edits[LANGUAGE_CSHARP]->add_theme_color_override(SceneStringName(font_color), text_color);
-#endif
+	highlight_data_cache.clear();
+	text_edit->add_theme_color_override(SceneStringName(font_color), EDITOR_GET("text_editor/theme/highlighting/text_color"));
 }
 
 EditorHelpHighlighter::EditorHelpHighlighter() {
-	const Color text_color = EDITOR_GET("text_editor/theme/highlighting/text_color");
-
-#ifdef MODULE_GDSCRIPT_ENABLED
-	TextEdit *gdscript_text_edit = memnew(TextEdit);
-	gdscript_text_edit->add_theme_color_override(SceneStringName(font_color), text_color);
-
-	Ref<GDScript> gdscript;
-	gdscript.instantiate();
-
-	Ref<GDScriptSyntaxHighlighter> gdscript_highlighter;
-	gdscript_highlighter.instantiate();
-	gdscript_highlighter->set_text_edit(gdscript_text_edit);
-	gdscript_highlighter->_set_edited_resource(gdscript);
-
-	text_edits[LANGUAGE_GDSCRIPT] = gdscript_text_edit;
-	scripts[LANGUAGE_GDSCRIPT] = gdscript;
-	highlighters[LANGUAGE_GDSCRIPT] = gdscript_highlighter;
-#endif
-
-#ifdef MODULE_MONO_ENABLED
-	TextEdit *csharp_text_edit = memnew(TextEdit);
-	csharp_text_edit->add_theme_color_override(SceneStringName(font_color), text_color);
-
-	// See GH-89610.
-	//Ref<CSharpScript> csharp;
-	//csharp.instantiate();
+	text_edit = memnew(TextEdit);
+	clear_cache();
 
 	Ref<EditorStandardSyntaxHighlighter> csharp_highlighter;
 	csharp_highlighter.instantiate();
-	csharp_highlighter->set_text_edit(csharp_text_edit);
-	//csharp_highlighter->_set_edited_resource(csharp);
+	csharp_highlighter->set_text_edit(text_edit);
 	csharp_highlighter->_set_script_language(CSharpLanguage::get_singleton());
-
-	text_edits[LANGUAGE_CSHARP] = csharp_text_edit;
-	//scripts[LANGUAGE_CSHARP] = csharp;
-	highlighters[LANGUAGE_CSHARP] = csharp_highlighter;
-#endif
+	highlighter = csharp_highlighter;
 }
 
 EditorHelpHighlighter::~EditorHelpHighlighter() {
-#ifdef MODULE_GDSCRIPT_ENABLED
-	memdelete(text_edits[LANGUAGE_GDSCRIPT]);
-#endif
-
-#ifdef MODULE_MONO_ENABLED
-	memdelete(text_edits[LANGUAGE_CSHARP]);
-#endif
+	memdelete(text_edit);
 }
+#endif
 
 /// FindBar ///
 

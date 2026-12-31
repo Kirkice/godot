@@ -39,17 +39,17 @@ class MCPBuild : public Node {
 	Vector<String> pending;
 	Array errors;
 	int error_count = 0;
-	int scripts = 0;
+	Dictionary rust_check;
 	int scenes = 0;
 
 	void _report(const String &p_path, const String &p_message, int p_line = -1, int p_column = -1);
 	void _scan_directory(const String &p_path);
-	void _validate_script(const String &p_path);
+	void _checked(const Dictionary &p_result, const String &p_error);
 	void _validate_scene(const String &p_path);
 
 protected:
 	void _notification(int p_what);
 
 public:
-	void start(const String &p_name, const Dictionary &p_arguments, const Callable &p_done);
+	void start(const String &p_name, const Dictionary &p_arguments, const Callable &p_done, const String &p_rust_token);
 };

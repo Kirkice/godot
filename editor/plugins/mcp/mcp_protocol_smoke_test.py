@@ -99,8 +99,8 @@ def main():
     with TemporaryDirectory(dir=project, prefix="mcp_smoke_") as tmp:
         folder = Path(tmp)
         base = f"res://{folder.name}/"
-        script = folder / "actor.gd"
-        script.write_bytes(b"extends Node3D\n")
+        script = folder / "actor.rs"
+        script.write_bytes(b"pub struct Actor;\n")
         before_script = script.read_bytes()
         target = folder / "test.tscn"
         target.write_bytes(b'[gd_scene format=3]\n\n[node name="Root" type="Node3D"]\n')
@@ -116,28 +116,27 @@ def main():
         }
         assert rpc("godot.transaction.begin")["result"]["transactionId"]
         try:
-            assert approved("godot.script.edit", action="create", content="extends Node\n", **script_args)["error"]["code"] == -32041
+            assert approved("godot.script.edit", action="create", content="pub struct Node;\n", **script_args)["error"]["code"] == -32041
+            for invalid_path in (base + "actor.gd", base + "../actor.rs", "res://.godot/actor.rs"):
+                assert approved("godot.script.edit", action="create", script_path=invalid_path, content="pub struct Actor;")["error"]["code"] == -32602
             for invalid in ({"action": "update"}, {"action": "other", "content": "oops"}, {"action": "update", "content": 42}):
                 assert approved("godot.script.edit", **script_args, **invalid)["error"]["code"] == -32602
             assert script.read_bytes() == before_script
-            assert approved("godot.script.edit", action="update", content="extends Node3D\nvar speed = 5\n", **script_args)["result"]
-            assert script.read_bytes() != before_script
+            source = "pub const MCP_TEST_SPEED: i32 = 5;\n"
+            assert approved("godot.script.edit", action="update", content=source, **script_args)["result"]
+            assert call("godot.script.inspect", **script_args)["result"]["structuredContent"]["content"] == source
+            matches = call("godot.script.search", query="MCP_TEST_SPEED")["result"]["structuredContent"]["matches"]
+            assert {"path": base + script.name, "matches": 1} in matches
             invalid_batch = [transform, {"action": "remove_node", "node_path": "Missing"}]
             assert approved("godot.scene.mutate", operations=invalid_batch, **scene_args)["error"]["code"] == -32034
             assert target.read_bytes() == before_scene
             assert approved("godot.scene.mutate", operations=[transform], **scene_args)["result"]
             assert call("godot.scene.inspect", **scene_args)["result"]["structuredContent"]["global_position"] == [1, 2, 3]
-            assert approved("godot.script.edit", action="attach", **script_args, **scene_args)["result"]
-            assert b"actor.gd" in target.read_bytes()
-            attached = target.read_bytes()
-            for filename, source in (
-                ("camera.gd", "@tool\nextends Camera3D\n"),
-                ("abstract.gd", "@abstract\nextends Node3D\n"),
-            ):
-                (folder / filename).write_text(source, encoding="utf-8")
-                response = approved("godot.script.edit", action="attach", script_path=base + filename, **scene_args)
+            saved = target.read_bytes()
+            for invalid_class in ("Node3D", "UnbuiltRustClass"):
+                response = approved("godot.script.edit", action="attach", class_name=invalid_class, **script_args, **scene_args)
                 assert response["error"]["code"] == -32602, response
-                assert target.read_bytes() == attached
+                assert target.read_bytes() == saved
             edits = [
                 {"action": "add_node", "node_name": "Group", "node_type": "Node3D"},
                 {"action": "add_3d_node", "node_name": "Cube", "node_type": "MeshInstance3D"},
@@ -154,14 +153,14 @@ def main():
             assert "error" in call("godot.scene.inspect", node_path="Group/Box", **scene_args)
             assert approved("godot.resource.mutate", resource_path=base + "material.tres")["result"]
             assert approved("godot.scene.create", scene_path=base + "new.tscn")["result"]
-            assert approved("godot.script.edit", action="create", script_path=base + "new.gd", content="extends Node\n")["result"]
-            created = [folder / name for name in ("material.tres", "new.tscn", "new.gd")]
+            assert approved("godot.script.edit", action="create", script_path=base + "new.rs", content="pub struct Player;\n")["result"]
+            created = [folder / name for name in ("material.tres", "new.tscn", "new.rs")]
             assert all(file.is_file() for file in created)
 
             # A failed create must not arrange to delete somebody else's later file.
-            late = folder / "missing" / "later.gd"
+            late = folder / "missing" / "later.rs"
             response = approved(
-                "godot.script.edit", action="create", script_path=base + "missing/later.gd", content="extends Node\n"
+                "godot.script.edit", action="create", script_path=base + "missing/later.rs", content="pub struct Player;\n"
             )
             assert response["error"]["code"] == -32042, response
             assert call("godot.project.inspect")["result"]["structuredContent"]["transaction_created_files"] == 3

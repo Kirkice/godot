@@ -1739,11 +1739,6 @@ Vector<String> ResourceLoader::list_directory(const String &p_directory) {
 				d = d.substr(0, d.rfind_char('.'));
 			}
 
-			if (d.ends_with(".gdc")) {
-				d = d.substr(0, d.rfind_char('.'));
-				d += ".gd";
-			}
-
 			const String full_path = p_directory.path_join(d);
 			// Try all loaders and pick the first match for the type hint.
 			for (int i = 0; i < loader_count; i++) {

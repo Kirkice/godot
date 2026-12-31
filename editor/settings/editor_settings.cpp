@@ -737,7 +737,7 @@ void EditorSettings::_load_defaults(Ref<ConfigFile> p_extra_config) {
 	// FileSystem
 	EDITOR_SETTING(Variant::INT, PROPERTY_HINT_RANGE, "docks/filesystem/thumbnail_size", 64, "32,224,16")
 	_initial_set("docks/filesystem/always_show_folders", true);
-	_initial_set("docks/filesystem/textfile_extensions", "txt,md,cfg,ini,log,json,yml,yaml,toml,xml");
+	_initial_set("docks/filesystem/textfile_extensions", "txt,md,cfg,ini,log,json,yml,yaml,toml,xml,rs");
 	_initial_set("docks/filesystem/other_file_extensions", "ico,icns");
 	_initial_set("docks/filesystem/automatically_open_created_scripts", true);
 	_initial_set("docks/filesystem/ask_before_moving_files", true);
@@ -822,9 +822,6 @@ void EditorSettings::_load_defaults(Ref<ConfigFile> p_extra_config) {
 	_initial_set("text_editor/appearance/minimap/show_minimap", true, true);
 	EDITOR_SETTING(Variant::INT, PROPERTY_HINT_RANGE, "text_editor/appearance/minimap/minimap_width", 80, "50,250,1")
 
-	// Appearance: Drag Info Label
-	_initial_set("text_editor/appearance/drag_and_drop_info/show_drag_and_drop_info", true, true);
-
 	// Appearance: Lines
 	_initial_set("text_editor/appearance/lines/code_folding", true, true);
 	EDITOR_SETTING_BASIC(Variant::INT, PROPERTY_HINT_ENUM, "text_editor/appearance/lines/word_wrap", 0, "None,Boundary")
@@ -840,9 +837,7 @@ void EditorSettings::_load_defaults(Ref<ConfigFile> p_extra_config) {
 	_initial_set("text_editor/behavior/general/empty_selection_clipboard", true);
 
 	PackedStringArray extensions;
-	if (ClassDB::class_exists("GDScript")) {
-		extensions.push_back("gd");
-	}
+	extensions.push_back("rs");
 	if (ClassDB::class_exists("CSharpScript")) {
 		extensions.push_back("cs");
 	}
@@ -876,7 +871,6 @@ void EditorSettings::_load_defaults(Ref<ConfigFile> p_extra_config) {
 	_initial_set("text_editor/behavior/files/auto_reload_scripts_on_external_change", true);
 	_initial_set("text_editor/behavior/files/auto_reload_and_parse_scripts_on_save", true);
 	_initial_set("text_editor/behavior/files/open_dominant_script_on_scene_change", false, true);
-	_initial_set("text_editor/behavior/files/drop_preload_resources_as_uid", true, true);
 
 	// Behavior: Diagnostics
 	_initial_set("text_editor/behavior/diagnostics/enable_tooltips", true, true);
@@ -904,10 +898,6 @@ void EditorSettings::_load_defaults(Ref<ConfigFile> p_extra_config) {
 	EDITOR_SETTING(Variant::FLOAT, PROPERTY_HINT_RANGE, "text_editor/completion/code_complete_delay", 0.3, "0.01,5,0.01,or_greater")
 	_initial_set("text_editor/completion/put_callhint_tooltip_below_current_line", true);
 	_initial_set("text_editor/completion/complete_file_paths", true);
-	_initial_set("text_editor/completion/add_type_hints", true, true);
-	_initial_set("text_editor/completion/add_string_name_literals", false, true);
-	_initial_set("text_editor/completion/add_node_path_literals", false, true);
-	_initial_set("text_editor/completion/use_single_quotes", false, true);
 	_initial_set("text_editor/completion/colorize_suggestions", true);
 
 	// External editor (ScriptEditorPlugin)
@@ -919,7 +909,6 @@ void EditorSettings::_load_defaults(Ref<ConfigFile> p_extra_config) {
 	EDITOR_SETTING_BASIC(Variant::INT, PROPERTY_HINT_RANGE, "text_editor/help/help_font_size", 16, "8,48,1")
 	EDITOR_SETTING_BASIC(Variant::INT, PROPERTY_HINT_RANGE, "text_editor/help/help_source_font_size", 15, "8,48,1")
 	EDITOR_SETTING_BASIC(Variant::INT, PROPERTY_HINT_RANGE, "text_editor/help/help_title_font_size", 23, "8,64,1")
-	EDITOR_SETTING_BASIC(Variant::INT, PROPERTY_HINT_ENUM, "text_editor/help/class_reference_examples", 0, "GDScript,C#,GDScript and C#")
 	_initial_set("text_editor/help/sort_functions_alphabetically", true);
 	_initial_set("text_editor/help/show_property_setters_and_getters", false);
 
@@ -1185,14 +1174,6 @@ void EditorSettings::_load_defaults(Ref<ConfigFile> p_extra_config) {
 	_initial_set("network/debug/remote_host", "127.0.0.1"); // Hints provided in setup_network
 	EDITOR_SETTING(Variant::INT, PROPERTY_HINT_RANGE, "network/debug/remote_port", 6007, "1,65535,1")
 
-	/* GDScript Language Server */
-	_initial_set("network/language_server/remote_host", "127.0.0.1"); // Hints provided in setup_network
-	EDITOR_SETTING_BASIC(Variant::INT, PROPERTY_HINT_RANGE, "network/language_server/remote_port", 6005, "1,65535,1");
-	EDITOR_SETTING_BASIC(Variant::BOOL, PROPERTY_HINT_NONE, "network/language_server/enable_smart_resolve", true, String());
-	EDITOR_SETTING_BASIC(Variant::BOOL, PROPERTY_HINT_NONE, "network/language_server/show_native_symbols_in_editor", false, String());
-	EDITOR_SETTING_BASIC(Variant::BOOL, PROPERTY_HINT_NONE, "network/language_server/use_thread", false, String());
-	EDITOR_SETTING(Variant::INT, PROPERTY_HINT_NONE, "network/language_server/poll_limit_usec", 100000, "");
-
 	/* Debugger/profiler */
 
 	EDITOR_SETTING_BASIC(Variant::BOOL, PROPERTY_HINT_NONE, "debugger/auto_switch_to_remote_scene_tree", false, "")
@@ -1317,6 +1298,35 @@ const String EditorSettings::_get_project_metadata_path() const {
 #ifndef DISABLE_DEPRECATED
 void EditorSettings::_handle_setting_compatibility() {
 	// Remove deprecated settings.
+	erase("text_editor/appearance/drag_and_drop_info/show_drag_and_drop_info");
+	erase("text_editor/behavior/files/drop_preload_resources_as_uid");
+	erase("text_editor/completion/add_type_hints");
+	erase("text_editor/completion/add_string_name_literals");
+	erase("text_editor/completion/add_node_path_literals");
+	erase("text_editor/completion/use_single_quotes");
+	erase("text_editor/help/class_reference_examples");
+	erase("network/language_server/remote_host");
+	erase("network/language_server/remote_port");
+	erase("network/language_server/enable_smart_resolve");
+	erase("network/language_server/show_native_symbols_in_editor");
+	erase("network/language_server/use_thread");
+	erase("network/language_server/poll_limit_usec");
+	erase("text_editor/theme/highlighting/gdscript/function_definition_color");
+	erase("text_editor/theme/highlighting/gdscript/global_function_color");
+	erase("text_editor/theme/highlighting/gdscript/node_path_color");
+	erase("text_editor/theme/highlighting/gdscript/node_reference_color");
+	erase("text_editor/theme/highlighting/gdscript/annotation_color");
+	erase("text_editor/theme/highlighting/gdscript/string_name_color");
+
+	PackedStringArray extensions = get("text_editor/behavior/general/find_in_file_extensions");
+	if (extensions.has("gd")) {
+		extensions.erase("gd");
+		if (!extensions.has("rs")) {
+			extensions.push_back("rs");
+		}
+		set("text_editor/behavior/general/find_in_file_extensions", extensions);
+	}
+
 	erase("mcp/bridge/enabled");
 	erase("mcp/bridge/start_with_editor");
 	erase("mcp/bridge/auto_select_port");
@@ -1577,10 +1587,8 @@ void EditorSettings::setup_network() {
 
 	// Add hints with valid IP addresses to remote_host property.
 	add_property_hint(PropertyInfo(Variant::STRING, "network/debug/remote_host", PROPERTY_HINT_ENUM, hint));
-	add_property_hint(PropertyInfo(Variant::STRING, "network/language_server/remote_host", PROPERTY_HINT_ENUM, hint));
 	// Fix potentially invalid remote_host due to network change.
 	set("network/debug/remote_host", selected);
-	set("network/language_server/remote_host", selected);
 }
 
 void EditorSettings::save() {
@@ -1983,13 +1991,6 @@ HashMap<StringName, Color> EditorSettings::get_godot2_text_editor_theme() {
 	colors["text_editor/theme/highlighting/folded_code_region_color"] = Color(0.68, 0.46, 0.77, 0.2);
 	colors["text_editor/theme/highlighting/search_result_color"] = Color(0.05, 0.25, 0.05, 1);
 	colors["text_editor/theme/highlighting/search_result_border_color"] = Color(0.41, 0.61, 0.91, 0.38);
-	colors["text_editor/theme/highlighting/gdscript/function_definition_color"] = Color(0.4, 0.9, 1.0);
-
-	colors["text_editor/theme/highlighting/gdscript/global_function_color"] = Color(0.64, 0.64, 0.96);
-	colors["text_editor/theme/highlighting/gdscript/node_path_color"] = Color(0.72, 0.77, 0.49);
-	colors["text_editor/theme/highlighting/gdscript/node_reference_color"] = Color(0.39, 0.76, 0.35);
-	colors["text_editor/theme/highlighting/gdscript/annotation_color"] = Color(1.0, 0.7, 0.45);
-	colors["text_editor/theme/highlighting/gdscript/string_name_color"] = Color(1.0, 0.76, 0.65);
 	colors["text_editor/theme/highlighting/comment_markers/critical_color"] = Color(0.77, 0.35, 0.35);
 	colors["text_editor/theme/highlighting/comment_markers/warning_color"] = Color(0.72, 0.61, 0.48);
 	colors["text_editor/theme/highlighting/comment_markers/notice_color"] = Color(0.56, 0.67, 0.51);
@@ -2027,27 +2028,6 @@ void EditorSettings::update_text_editor_themes_list() {
 		themes += "," + String(",").join(custom_themes);
 	}
 	add_property_hint(PropertyInfo(Variant::STRING, "text_editor/theme/color_theme", PROPERTY_HINT_ENUM, themes));
-}
-
-Vector<String> EditorSettings::get_script_templates(const String &p_extension, const String &p_custom_path) {
-	Vector<String> templates;
-	String template_dir = EditorPaths::get_singleton()->get_script_templates_dir();
-	if (!p_custom_path.is_empty()) {
-		template_dir = p_custom_path;
-	}
-	Ref<DirAccess> d = DirAccess::open(template_dir);
-	if (d.is_valid()) {
-		d->list_dir_begin();
-		String file = d->get_next();
-		while (!file.is_empty()) {
-			if (file.get_extension() == p_extension) {
-				templates.push_back(file.get_basename());
-			}
-			file = d->get_next();
-		}
-		d->list_dir_end();
-	}
-	return templates;
 }
 
 String EditorSettings::get_editor_layouts_config() const {

@@ -291,7 +291,7 @@ Dictionary MCPService::_write_files(const Variant &p_id, const Vector<FileWrite>
 			if (!failed.is_empty()) {
 				return _make_error(p_id, -32012, "Write failed; could not restore:" + failed);
 			}
-			return _make_error(p_id, file.path.get_extension() == "gd" ? -32042 : -32030, "Could not save " + file.path);
+			return _make_error(p_id, file.path.get_extension() == "rs" ? -32042 : -32030, "Could not save " + file.path);
 		}
 	}
 
@@ -576,9 +576,17 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			look->capture(args, callable_mp(this, &MCPService::_finish_operation));
 			return {};
 		}
-		if (name == "godot.rust") {
+		if (name == "godot.rust" || name == "godot.script.validate") {
 			// Only the Rust plugin may authorize native code. Never consult MCP trust or confirmation tokens.
-			const String validation_error = validate_rust_arguments(args);
+			Dictionary rust_args = args;
+			if (name == "godot.script.validate") {
+				const String path = args.get("script_path", "");
+				if (!path.begins_with("res://rust/src/") || !RustProject::is_script_path(path) || !FileAccess::exists(path)) {
+					return _make_error(request_id, -32602, "Provide an existing Rust game source under res://rust/src/. Validation checks the crate, not isolated files.");
+				}
+				rust_args = Dictionary{ { "action", "check" } };
+			}
+			const String validation_error = validate_rust_arguments(rust_args);
 			if (!validation_error.is_empty()) {
 				return _make_error(request_id, -32602, validation_error);
 			}
@@ -586,7 +594,7 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			if (!rust) {
 				return _make_error(request_id, -32040, "Rust editor integration is unavailable.");
 			}
-			_append_audit(name, "requested", args["action"]);
+			_append_audit(name, "requested", rust_args["action"]);
 			// request() may complete synchronously. Keep the callable alive across that call.
 			const Callable done = callable_mp(this, &MCPService::_finish_rust_operation).bind(connection_generation);
 			_begin_operation(nullptr, request_id, 600000);
@@ -596,7 +604,7 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			const Variant metadata = params.get("_meta", Variant());
 			const Variant nonce = metadata.get_type() == Variant::DICTIONARY ? Dictionary(metadata).get("rustClient", Variant()) : Variant();
 			const String token = nonce.get_type() == Variant::STRING ? String(nonce) : String();
-			const String error = rust->request(args, done, token.length() == 64 && token.is_valid_hex_number(false) ? token : String());
+			const String error = rust->request(rust_args, done, token.length() == 64 && token.is_valid_hex_number(false) ? token : String());
 			if (!error.is_empty()) {
 				_finish_rust_operation({}, error, connection_generation);
 			}
@@ -607,14 +615,15 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 				meta.get_type() == Variant::DICTIONARY && Dictionary(meta).get("godotSession", Variant()) == session_token;
 		if (name == "godot.execute") {
 			const Variant code = args.get("code", Variant());
-			if (code.get_type() != Variant::STRING || String(code).strip_edges().is_empty() || String(code).length() > 32768) {
-				return _make_error(request_id, -32602, "Provide a GDScript function body (1 to 32768 characters).");
+			if (args.size() != 1 || code.get_type() != Variant::STRING || String(code).strip_edges().is_empty() || String(code).length() > 32768) {
+				return _make_error(request_id, -32602, "Provide a Rust function body returning Variant (1 to 32768 characters).");
 			}
 			if (DisplayServer::get_singleton()->get_name() == "headless") {
 				return _make_error(request_id, -32020, "Execution requires interactive approval in a graphical Godot editor.");
 			}
 			if (trusted) {
-				return _execute(request_id, code, true);
+				_execute(request_id, code, false, true);
+				return {};
 			}
 			_review_request(p_request);
 			return {};
@@ -728,22 +737,16 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			memdelete(root);
 			return _tool_response(request_id, result);
 		}
-		if (name == "godot.script.inspect" || name == "godot.script.read" || name == "godot.script.validate") {
-			const Dictionary arguments = params.get("arguments", Dictionary());
-			const String script_path = arguments.get("script_path", "");
-			if (!_is_project_path(script_path) || script_path.get_extension() != "gd") return _make_error(request_id, -32602, "Only project GDScript paths are supported.");
-			const String absolute_path = ProjectSettings::get_singleton()->globalize_path(script_path);
-			if (!FileAccess::exists(absolute_path)) return _make_error(request_id, -32040, "Script file does not exist.");
-			Dictionary result;
-			result["script_path"] = script_path;
-			if (name == "godot.script.read") {
-				result["content"] = FileAccess::get_file_as_string(absolute_path);
-			} else {
-				Ref<Script> script = ResourceLoader::load(script_path);
-				result["valid"] = script.is_valid();
-				result["error"] = script.is_valid() ? String() : TTR("Script could not be loaded or parsed.");
+		if (name == "godot.script.inspect" || name == "godot.script.read") {
+			const String path = args.get("script_path", "");
+			if (!RustProject::is_script_path(path)) {
+				return _make_error(request_id, -32602, "Expected an unlinked project .rs path.");
 			}
-			return _tool_response(request_id, result);
+			const Ref<FileAccess> file = FileAccess::open(path, FileAccess::READ);
+			if (file.is_null() || file->get_length() > MAX_REQUEST_SIZE) {
+				return _make_error(request_id, -32040, "Cannot read Rust source or file exceeds 1 MiB.");
+			}
+			return _tool_response(request_id, { { "script_path", path }, { "content", file->get_as_text() }, { "editor_tool", RustProject::is_editor_tool(path) } });
 		}
 		if (name.begins_with("godot.scene.") || name == "godot.script.attach") {
 			return _mutate_scene(request_id, name, args);
@@ -758,9 +761,9 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			}
 			const String requested = args.get("script_path", "");
 			const Variant content = args.get("content", Variant());
-			if (!_is_project_path(requested) || requested.get_extension() != "gd" || content.get_type() != Variant::STRING ||
-					String(content).is_empty() || String(content).length() > MAX_REQUEST_SIZE) {
-				return _make_error(request_id, -32602, "Provide a project GDScript path and non-empty script content.");
+			if (!RustProject::is_script_path(requested) || content.get_type() != Variant::STRING ||
+					String(content).strip_edges().is_empty() || String(content).utf8().length() > MAX_REQUEST_SIZE) {
+				return _make_error(request_id, -32602, "Provide a project .rs path and non-empty Rust source up to 1 MiB.");
 			}
 			const String script_path = _project_file_path(requested);
 			const bool exists = FileAccess::exists(script_path);
@@ -803,9 +806,19 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			return _handle_rpc(request_copy);
 		}
 		if (name == "godot.test" || name == "godot.build") {
+			const bool rust_export = name == "godot.build" && args.get("action", "") == "export" && !bool(args.get("pack", false)) && RustProject::is_managed();
+			if (rust_export) {
+				RustEditorPlugin *rust = RustEditorPlugin::get_singleton();
+				const Variant nonce = meta.get_type() == Variant::DICTIONARY ? Dictionary(meta).get("rustClient", Variant()) : Variant();
+				if (!rust || nonce.get_type() != Variant::STRING || !rust->is_client_trusted(nonce)) {
+					return _make_error(request_id, -32040, "Export runs Cargo. First approve this client's godot.rust build with Trust Client for 15 Minutes.");
+				}
+			}
 			MCPBuild *build = memnew(MCPBuild);
-			_begin_operation(build, request_id, 180000);
-			build->start(name, args, callable_mp(this, &MCPService::_finish_operation));
+			const Variant nonce = meta.get_type() == Variant::DICTIONARY ? Dictionary(meta).get("rustClient", Variant()) : Variant();
+			const String token = nonce.get_type() == Variant::STRING ? String(nonce) : String();
+			_begin_operation(build, request_id, rust_export || name == "godot.test" ? 600000 : 180000);
+			build->start(name, args, callable_mp(this, &MCPService::_finish_operation), token.length() == 64 && token.is_valid_hex_number(false) ? token : String());
 			return {};
 		}
 		if (name == "godot.script.search") {
@@ -813,21 +826,35 @@ Dictionary MCPService::_handle_rpc(const Dictionary &p_request) {
 			const String query = arguments.get("query", "");
 			if (query.is_empty()) return _make_error(request_id, -32602, "Search query is empty.");
 			Array matches;
-			Ref<DirAccess> dir = DirAccess::open("res://");
-			if (dir.is_valid()) {
-				dir->list_dir_begin();
-				String file_name = dir->get_next();
-				while (!file_name.is_empty()) {
-					if (!dir->current_is_dir() && file_name.get_extension() == "gd") {
-						const String path = "res://" + file_name;
-						const String text = FileAccess::get_file_as_string(ProjectSettings::get_singleton()->globalize_path(path));
-						if (text.contains(query)) { Dictionary match; match["path"] = path; match["matches"] = text.count(query); matches.push_back(match); }
-					}
-					file_name = dir->get_next();
+			Vector<String> folders{ "res://" };
+			int remaining = 20000;
+			while (!folders.is_empty() && remaining > 0 && matches.size() < 256) {
+				const String folder = folders[folders.size() - 1];
+				folders.remove_at(folders.size() - 1);
+				Ref<DirAccess> dir = DirAccess::open(folder);
+				if (dir.is_null() || (folder != "res://" && dir->file_exists("project.godot"))) {
+					continue;
 				}
-				dir->list_dir_end();
+				dir->list_dir_begin();
+				for (String file = dir->get_next(); !file.is_empty() && remaining-- > 0 && matches.size() < 256; file = dir->get_next()) {
+					const String path = folder.path_join(file);
+					if (file.begins_with(".") || file == "target" || dir->is_link(path)) {
+						continue;
+					}
+					if (dir->current_is_dir()) {
+						folders.push_back(path);
+					} else if (RustProject::is_script_path(path)) {
+						Ref<FileAccess> source = FileAccess::open(path, FileAccess::READ);
+						if (source.is_valid() && source->get_length() <= MAX_REQUEST_SIZE) {
+							const int count = source->get_as_text().count(query);
+							if (count > 0) {
+								matches.push_back(Dictionary{ { "path", path }, { "matches", count } });
+							}
+						}
+					}
+				}
 			}
-			Dictionary result; result["query"] = query; result["matches"] = matches;
+			Dictionary result{ { "query", query }, { "matches", matches }, { "truncated", remaining <= 0 || matches.size() == 256 } };
 			return _tool_response(request_id, result);
 		}
 		if (name == "godot.project.set_main_scene") {
@@ -1388,7 +1415,7 @@ MCPService::MCPService() {
 	}
 
 	// Internal operations used by aggregate tools and existing HTTP clients.
-	for (const char *name : { "godot.editor.status", "godot.capture.editor_view", "godot.run.capture_view", "godot.run.capture_camera_view", "godot.scene.list_nodes", "godot.scene.get_property", "godot.script.read", "godot.script.validate", "godot.run.get_output", "godot.run.get_errors", "godot.run.get_stack_trace" }) {
+	for (const char *name : { "godot.editor.status", "godot.capture.editor_view", "godot.run.capture_view", "godot.run.capture_camera_view", "godot.scene.list_nodes", "godot.scene.get_property", "godot.script.read", "godot.run.get_output", "godot.run.get_errors", "godot.run.get_stack_trace" }) {
 		tool_requires_confirmation.insert(name, false);
 	}
 	for (const char *name : { "godot.scene.add_3d_node", "godot.scene.set_transform", "godot.scene.set_property", "godot.scene.set_mesh", "godot.scene.set_material", "godot.editor.open_scene", "godot.project.set_main_scene", "godot.scene.create", "godot.scene.add_node", "godot.scene.remove_node", "godot.scene.rename_node", "godot.scene.reparent_node", "godot.resource.create", "godot.run.current_scene", "godot.run.stop", "godot.script.create", "godot.script.write", "godot.script.attach" }) {

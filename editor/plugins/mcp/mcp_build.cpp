@@ -35,8 +35,10 @@
 #include "core/io/file_access.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_uid.h"
-#include "core/object/editor_language.h"
-#include "core/object/script_language.h"
+#include "core/object/callable_mp.h"
+#include "core/object/class_db.h"
+#include "editor/plugins/rust_editor_plugin.h"
+#include "editor/plugins/rust_project.h"
 #include "core/os/os.h"
 #include "core/os/thread.h"
 #include "editor/editor_node.h"
@@ -240,7 +242,7 @@ void MCPBuild::_scan_directory(const String &p_path) {
 		}
 		const bool directory = dir->current_is_dir();
 		const String ext = name.get_extension().to_lower();
-		if (!directory && ext != "gd" && ext != "tscn" && ext != "scn") {
+		if (!directory && ext != "tscn" && ext != "scn") {
 			continue;
 		}
 		const String child = p_path.path_join(name);
@@ -250,26 +252,15 @@ void MCPBuild::_scan_directory(const String &p_path) {
 	}
 }
 
-void MCPBuild::_validate_script(const String &p_path) {
-	scripts++;
-	ScriptLanguage *language = ScriptServer::get_language_for_extension("gd");
-	if (!language) {
-		_report(p_path, "GDScript is unavailable in this editor.");
+void MCPBuild::_checked(const Dictionary &p_result, const String &p_error) {
+	if (is_queued_for_deletion()) {
 		return;
 	}
-	Error err;
-	const String source = FileAccess::get_file_as_string(p_path, &err);
-	if (err != OK) {
-		_report(p_path, "Cannot read GDScript source.");
-		return;
+	rust_check = p_result;
+	if (!p_error.is_empty()) {
+		_report("res://rust/Cargo.toml", p_error);
 	}
-	List<EditorLanguage::ScriptError> issues;
-	if (!language->get_editor_language()->validate(source, p_path, &issues, nullptr, nullptr, nullptr) && issues.is_empty()) {
-		_report(p_path, "GDScript validation failed.");
-	}
-	for (const EditorLanguage::ScriptError &issue : issues) {
-		_report(issue.path.is_empty() ? p_path : issue.path, issue.message, issue.start_line, issue.start_column);
-	}
+	set_process_internal(true);
 }
 
 void MCPBuild::_validate_scene(const String &p_path) {
@@ -307,10 +298,23 @@ void MCPBuild::_validate_scene(const String &p_path) {
 	remove_error_handler(&handler);
 	if (!message.is_empty() || err != OK || scene.is_null() || !scene->can_instantiate()) {
 		_report(p_path, message.is_empty() ? String("Invalid or empty PackedScene.") : message);
+		return;
+	}
+	const Ref<SceneState> state = scene->get_state();
+	for (int i = 0; i < state->get_node_count(); i++) {
+		const StringName type = state->get_node_type(i);
+		if (type != StringName() && !ClassDB::class_exists(type)) {
+			_report(p_path, "Unregistered node type: " + String(type));
+		}
 	}
 }
 
 void MCPBuild::_notification(int p_what) {
+	if (p_what == NOTIFICATION_EXIT_TREE) {
+		if (RustEditorPlugin *rust = RustEditorPlugin::get_singleton()) {
+			rust->cancel(callable_mp(this, &MCPBuild::_checked));
+		}
+	}
 	if (p_what != NOTIFICATION_INTERNAL_PROCESS) {
 		return;
 	}
@@ -320,8 +324,6 @@ void MCPBuild::_notification(int p_what) {
 		pending.remove_at(pending.size() - 1);
 		if (path.ends_with("/")) {
 			_scan_directory(path);
-		} else if (path.get_extension().nocasecmp_to("gd") == 0) {
-			_validate_script(path);
 		} else {
 			_validate_scene(path);
 		}
@@ -334,7 +336,7 @@ void MCPBuild::_notification(int p_what) {
 	result["action"] = "project_scan";
 	result["passed"] = error_count == 0;
 	result["ok"] = error_count == 0;
-	result["scripts"] = scripts;
+	result["rust"] = rust_check;
 	result["scenes"] = scenes;
 	result["errors"] = errors;
 	result["error_count"] = error_count;
@@ -342,13 +344,21 @@ void MCPBuild::_notification(int p_what) {
 	done.call(result, error_count ? vformat("Project validation found %d errors.", error_count) : String());
 }
 
-void MCPBuild::start(const String &p_name, const Dictionary &p_arguments, const Callable &p_done) {
+void MCPBuild::start(const String &p_name, const Dictionary &p_arguments, const Callable &p_done, const String &p_rust_token) {
 	const bool test = p_name == "godot.test";
 	const String action = p_arguments.get("action", test ? "project_scan" : "status");
 	if (test && action == "project_scan") {
 		done = p_done;
 		pending.push_back("res://");
-		set_process_internal(true);
+		if (RustProject::is_managed()) {
+			RustEditorPlugin *rust = RustEditorPlugin::get_singleton();
+			const String error = rust ? rust->request({ { "action", "check" } }, callable_mp(this, &MCPBuild::_checked), p_rust_token) : String("Rust integration unavailable.");
+			if (!error.is_empty()) {
+				_checked({}, error);
+			}
+		} else {
+			set_process_internal(true);
+		}
 		return;
 	}
 	Dictionary result;

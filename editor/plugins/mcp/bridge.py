@@ -54,7 +54,7 @@ def invoke(endpoint, name, arguments, target=None, timeout=15):
     if target is not None:
         params["target_project"] = target
         params["interactive"] = True
-        if name == "godot.rust":
+        if name in {"godot.rust", "godot.test", "godot.script.validate"} or (name == "godot.build" and arguments.get("action") == "export"):
             identity = (endpoint, target)
             if identity not in RUST_CLIENTS:
                 RUST_CLIENTS[identity] = secrets.token_hex(32)
@@ -116,9 +116,9 @@ def call(name, arguments):
     try:
         # Never replay a write after a disconnect: the editor might already have applied it.
         # Leave time for local review, the editor's operation deadline and the response.
-        if name == "godot.rust":
-            timeout = 620
-        elif name in {"godot.test", "godot.build"}:
+        if name in {"godot.execute", "godot.rust", "godot.test", "godot.script.validate"} or (name == "godot.build" and arguments.get("action") == "export"):
+            timeout = 680
+        elif name == "godot.build":
             timeout = 260
         else:
             timeout = 90 if name in REVIEW_TOOLS or name in SESSION_TOOLS else 15

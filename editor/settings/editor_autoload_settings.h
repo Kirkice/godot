@@ -117,6 +117,8 @@ protected:
 public:
 	void init_autoloads();
 	void update_autoload();
+	String validate_rust_autoload(const String &p_name, const String &p_class);
+	String register_rust_autoload(const String &p_name, const String &p_class);
 	bool autoload_add(const String &p_name, const String &p_path, bool p_use_undo);
 	void autoload_remove(const StringName &p_name);
 

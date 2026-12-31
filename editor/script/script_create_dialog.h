@@ -77,7 +77,6 @@ class ScriptCreateDialog : public ConfirmationDialog {
 	bool is_using_templates = true;
 	bool built_in_enabled = true;
 	bool load_enabled = true;
-	int default_language;
 	bool re_check_path = false;
 	bool missing_base_dir = false;
 

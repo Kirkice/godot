@@ -61,7 +61,6 @@ class ScriptTextEditor : public CodeEditorBase {
 	Variant pending_state;
 
 	RichTextLabel *errors_panel = nullptr;
-	Label *drag_info_label = nullptr;
 
 	Vector<String> functions;
 	List<EditorLanguage::Warning> warnings;
@@ -128,18 +127,6 @@ class ScriptTextEditor : public CodeEditorBase {
 	void _script_res_changed();
 	void _enable_code_editor();
 
-	struct DraggedExport {
-		ObjectID obj_id;
-		String variable_name;
-		Variant value;
-		String class_name;
-	};
-
-	LocalVector<DraggedExport> pending_dragged_exports;
-	Vector<ObjectID> _get_objects_for_export_assignment() const;
-	String _get_dropped_resource_as_exported_member(const Ref<Resource> &p_resource, const Vector<ObjectID> &p_script_instance_obj_ids);
-	void _assign_dragged_export_variables();
-
 	Timer *hover_tooltip_timer = nullptr;
 	Point2i hover_tooltip_pos;
 	void _on_hover_tooltip_timer_timeout();
@@ -165,7 +152,6 @@ protected:
 	void _set_theme_for_script();
 	void _show_errors_panel(bool p_show);
 	void _error_clicked(const Variant &p_line);
-	virtual bool _warning_clicked(const Variant &p_line) override;
 	void _on_mouse_exited();
 
 	bool _is_valid_color_info(const Dictionary &p_info);
@@ -190,8 +176,6 @@ protected:
 	Variant get_drag_data_fw(const Point2 &p_point, Control *p_from);
 	bool can_drop_data_fw(const Point2 &p_point, const Variant &p_data, Control *p_from) const;
 	void drop_data_fw(const Point2 &p_point, const Variant &p_data, Control *p_from);
-
-	void _set_drop_info_text(const Dictionary &p_info) const;
 
 	String _get_absolute_path(const String &rel_path);
 

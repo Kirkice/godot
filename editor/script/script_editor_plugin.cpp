@@ -62,6 +62,8 @@
 #include "editor/gui/filter_line_edit.h"
 #include "editor/gui/window_wrapper.h"
 #include "editor/inspector/editor_context_menu_plugin.h"
+#include "editor/plugins/rust_editor_plugin.h"
+#include "editor/plugins/rust_project.h"
 #include "editor/run/editor_run_bar.h"
 #include "editor/scene/editor_scene_tabs.h"
 #include "editor/script/find_in_files.h"
@@ -379,8 +381,10 @@ void DocumentList::_show_context_menu() {
 		}
 		context_menu->add_separator();
 
-		if (document_editor_container->is_main_editor && script.is_valid() && script->is_tool()) {
-			context_menu->add_shortcut(ED_GET_SHORTCUT("script_editor/reload_script_soft"), DocumentEditorContainer::FILE_MENU_SOFT_RELOAD_TOOL);
+		if (document_editor_container->is_main_editor && ((script.is_valid() && script->is_tool()) || (res.is_valid() && RustProject::is_editor_tool(res->get_path())))) {
+			if (script.is_valid()) {
+				context_menu->add_shortcut(ED_GET_SHORTCUT("script_editor/reload_script_soft"), DocumentEditorContainer::FILE_MENU_SOFT_RELOAD_TOOL);
+			}
 			context_menu->add_shortcut(ED_GET_SHORTCUT("script_editor/run_file"), DocumentEditorContainer::FILE_MENU_RUN);
 			context_menu->add_separator();
 		}
@@ -409,8 +413,6 @@ void DocumentList::_show_context_menu() {
 		context_menu->set_item_disabled(context_menu->get_item_index(DocumentEditorContainer::FILE_MENU_CLOSE_ALL), document_editor_container->tab_container->get_tab_count() < 1);
 		if (document_editor_container->is_main_editor) {
 			context_menu->set_item_disabled(context_menu->get_item_index(DocumentEditorContainer::FILE_MENU_CLOSE_DOCS), !document_editor_container->_has_docs_tab());
-			context_menu->set_item_disabled(context_menu->get_item_index(DocumentEditorContainer::FILE_MENU_SOFT_RELOAD_TOOL), script.is_null() || !script->is_tool());
-			context_menu->set_item_disabled(context_menu->get_item_index(DocumentEditorContainer::FILE_MENU_RUN), script.is_null());
 		}
 		context_menu->set_item_disabled(context_menu->get_item_index(DocumentEditorContainer::FILE_MENU_COPY_PATH), res.is_null() || res->get_path().is_empty());
 		context_menu->set_item_disabled(context_menu->get_item_index(DocumentEditorContainer::FILE_MENU_COPY_UID), res.is_null() || ResourceLoader::get_resource_uid(res->get_path()) == ResourceUID::INVALID_ID);
@@ -1795,6 +1797,10 @@ void DocumentEditorContainer::_menu_option(int p_option) {
 	EditorHelp *eh = Object::cast_to<EditorHelp>(current_editor);
 	switch (p_option) {
 		case FILE_MENU_NEW_SCRIPT: {
+			if (ScriptServer::get_language_count() == 0) {
+				RustEditorPlugin::open_script_dialog();
+				break;
+			}
 			script_create_dialog->config("Node", "new_script", false, false);
 			script_create_dialog->popup_centered();
 		} break;
@@ -2029,6 +2035,16 @@ void DocumentEditorContainer::_menu_option(int p_option) {
 			} break;
 
 			case FILE_MENU_RUN: {
+				Ref<TextFile> tool = seb->get_edited_resource();
+				if (tool.is_valid() && RustProject::is_editor_tool(tool->get_path())) {
+					if (RustEditorPlugin *rust = RustEditorPlugin::get_singleton()) {
+						seb->apply_code();
+						rust->run_editor_file(tool->get_path(), tool->get_text());
+					} else {
+						EditorNode::get_singleton()->show_warning(TTR("Rust tools are disabled in recovery mode."));
+					}
+					break;
+				}
 				Ref<Script> scr = seb->get_edited_resource();
 				if (scr.is_null()) {
 					EditorToaster::get_singleton()->popup_str(TTR("Cannot run the edited file because it's not a script."), EditorToaster::SEVERITY_WARNING);
@@ -2471,6 +2487,9 @@ Error DocumentEditorContainer::_save_text_file(Ref<TextFile> p_text_file, const 
 	EditorFileSystem::get_singleton()->update_file(p_path);
 
 	_res_saved_callback(sqscr);
+	if (RustEditorPlugin *rust = RustEditorPlugin::get_singleton()) {
+		rust->source_saved(p_path);
+	}
 	return OK;
 }
 
@@ -2950,6 +2969,10 @@ void DocumentEditorContainer::_auto_format_text(ScriptEditorBase *p_seb) const {
 }
 
 void DocumentEditorContainer::open_script_create_dialog(const String &p_base_name, const String &p_base_path) {
+	if (ScriptServer::get_language_count() == 0) {
+		RustEditorPlugin::open_script_dialog(nullptr, p_base_name);
+		return;
+	}
 	_menu_option(FILE_MENU_NEW_SCRIPT);
 	script_create_dialog->config(p_base_name, p_base_path);
 }
@@ -3083,6 +3106,7 @@ void DocumentEditorContainer::_save_layout() {
 
 void DocumentEditorContainer::_apply_editor_settings() {
 	textfile_extensions.clear();
+	textfile_extensions.insert("rs");
 	const Vector<String> textfile_ext = ((String)(EDITOR_GET("docks/filesystem/textfile_extensions"))).split(",", false);
 	for (const String &E : textfile_ext) {
 		textfile_extensions.insert(E);
@@ -3373,8 +3397,14 @@ void DocumentEditorContainer::_prepare_file_menu() {
 	p_menu->set_item_disabled(p_menu->get_item_index(FILE_MENU_CLOSE), tab_container->get_tab_count() < 1);
 	p_menu->set_item_disabled(p_menu->get_item_index(FILE_MENU_CLOSE_ALL), tab_container->get_tab_count() < 1);
 	const Ref<Script> script = res;
-	p_menu->set_item_disabled(p_menu->get_item_index(FILE_MENU_SOFT_RELOAD_TOOL), script.is_null() || !script->is_tool());
-	p_menu->set_item_disabled(p_menu->get_item_index(FILE_MENU_RUN), script.is_null());
+	if (is_main_editor) {
+		const bool tool_script = script.is_valid() && script->is_tool();
+		const int reload = p_menu->get_item_index(FILE_MENU_SOFT_RELOAD_TOOL);
+		if (reload >= 0) {
+			p_menu->set_item_disabled(reload, !tool_script);
+		}
+		p_menu->set_item_disabled(p_menu->get_item_index(FILE_MENU_RUN), !tool_script && (res.is_null() || !RustProject::is_editor_tool(res->get_path())));
+	}
 }
 
 void DocumentEditorContainer::_file_menu_closed() {
@@ -4038,8 +4068,10 @@ DocumentEditorContainer::DocumentEditorContainer(bool p_is_main_editor, const St
 	ED_SHORTCUT("script_editor/save_all", TTRC("Save All"), KeyModifierMask::SHIFT | KeyModifierMask::ALT | Key::S);
 	ED_SHORTCUT_OVERRIDE("script_editor/save_all", "macos", KeyModifierMask::META | KeyModifierMask::CTRL | Key::S);
 
-	ED_SHORTCUT("script_editor/reload_script_soft", TTRC("Soft Reload Tool Script"), KeyModifierMask::CMD_OR_CTRL | KeyModifierMask::ALT | Key::R);
-	ED_SHORTCUT("script_editor/run_file", TTRC("Run"), KeyModifierMask::CMD_OR_CTRL | KeyModifierMask::SHIFT | Key::X);
+	if (ScriptServer::get_language_count() > 0) {
+		ED_SHORTCUT("script_editor/reload_script_soft", TTRC("Soft Reload Tool Script"), KeyModifierMask::CMD_OR_CTRL | KeyModifierMask::ALT | Key::R);
+	}
+	ED_SHORTCUT("script_editor/run_file", ScriptServer::get_language_count() == 0 ? TTRC("Run Rust Editor Tool") : TTRC("Run"), KeyModifierMask::CMD_OR_CTRL | KeyModifierMask::SHIFT | Key::X);
 
 	ED_SHORTCUT("script_editor/copy_path", TTRC("Copy File Path"));
 	ED_SHORTCUT("script_editor/copy_uid", TTRC("Copy File UID"));
@@ -4112,7 +4144,7 @@ DocumentEditorContainer::DocumentEditorContainer(bool p_is_main_editor, const St
 	theme_submenu->add_shortcut(ED_SHORTCUT("script_editor/save_theme_as", TTRC("Save Theme As...")), THEME_SAVE_AS);
 
 	if (is_main_editor) {
-		file_menu->get_popup()->add_shortcut(ED_SHORTCUT("script_editor/new_script", TTRC("New Script..."), KeyModifierMask::CMD_OR_CTRL | Key::N), FILE_MENU_NEW_SCRIPT);
+		file_menu->get_popup()->add_shortcut(ED_SHORTCUT("script_editor/new_script", ScriptServer::get_language_count() == 0 ? TTRC("New Rust Script...") : TTRC("New Script..."), KeyModifierMask::CMD_OR_CTRL | Key::N), FILE_MENU_NEW_SCRIPT);
 		file_menu->get_popup()->add_shortcut(ED_SHORTCUT("script_editor/new_textfile", TTRC("New Text File..."), KeyModifierMask::CMD_OR_CTRL | KeyModifierMask::SHIFT | Key::N), FILE_MENU_NEW_TEXTFILE);
 		file_menu->get_popup()->add_shortcut(ED_SHORTCUT("script_editor/open", TTRC("Open...")), FILE_MENU_OPEN);
 	} else {
@@ -4132,7 +4164,9 @@ DocumentEditorContainer::DocumentEditorContainer(bool p_is_main_editor, const St
 	file_menu->get_popup()->add_shortcut(ED_GET_SHORTCUT("script_editor/close_all"), FILE_MENU_CLOSE_ALL);
 	file_menu->get_popup()->add_separator();
 	if (is_main_editor) {
-		file_menu->get_popup()->add_shortcut(ED_GET_SHORTCUT("script_editor/reload_script_soft"), FILE_MENU_SOFT_RELOAD_TOOL);
+		if (ScriptServer::get_language_count() > 0) {
+			file_menu->get_popup()->add_shortcut(ED_GET_SHORTCUT("script_editor/reload_script_soft"), FILE_MENU_SOFT_RELOAD_TOOL);
+		}
 		file_menu->get_popup()->add_shortcut(ED_GET_SHORTCUT("script_editor/run_file"), FILE_MENU_RUN);
 		file_menu->get_popup()->add_separator();
 	}
@@ -4294,6 +4328,10 @@ DocumentEditorContainer::DocumentEditorContainer(bool p_is_main_editor, const St
 
 	//// Highlighters ////
 
+	Ref<EditorRustSyntaxHighlighter> rust_syntax_highlighter;
+	rust_syntax_highlighter.instantiate();
+	register_syntax_highlighter(rust_syntax_highlighter);
+
 	Ref<EditorJSONSyntaxHighlighter> json_syntax_highlighter;
 	json_syntax_highlighter.instantiate();
 	register_syntax_highlighter(json_syntax_highlighter);
@@ -4380,49 +4418,7 @@ void ScriptEditor::_on_find_in_files_result_selected(const String &fpath, int li
 			ScriptEditorNavigationMarker::get_singleton()->locate_end();
 			return;
 		} else if (fpath.has_extension("tscn")) {
-			const PackedStringArray lines = FileAccess::get_file_as_string(fpath).split("\n");
-			if (line_number > lines.size()) {
-				ScriptEditorNavigationMarker::get_singleton()->locate_end();
-				return;
-			}
-
-			const char *scr_header = "[sub_resource type=\"GDScript\" id=\"";
-			const char *source_header = "script/source = \"";
-			String script_id;
-
-			// Search the scene backwards from the found line.
-			int scan_line = line_number - 1;
-			while (scan_line >= 0) {
-				const String &line = lines[scan_line];
-				if (line.begins_with(source_header)) {
-					// Adjust line relative to the script beginning.
-					line_number -= scan_line + 1;
-				} else if (line.begins_with(scr_header)) {
-					script_id = line.trim_prefix(scr_header).get_slicec('"', 0);
-					break;
-				}
-				scan_line--;
-			}
-
 			EditorNode::get_singleton()->open_scene(fpath);
-			if (!script_id.is_empty()) {
-				Ref<Script> scr = ResourceLoader::load(fpath + "::" + script_id, "Script");
-				if (scr.is_valid()) {
-					edit(scr);
-					ScriptTextEditor *ste = Object::cast_to<ScriptTextEditor>(get_current_editor());
-
-					if (ste) {
-						callable_mp(this, &ScriptEditor::focus_editor).call_deferred();
-						if (line_number == 0) {
-							const int source_len = strlen(source_header);
-							ste->goto_line_selection(line_number, begin - source_len, end - source_len);
-						} else {
-							ste->goto_line_selection(line_number, begin, end);
-						}
-					}
-				}
-			}
-
 			ScriptEditorNavigationMarker::get_singleton()->locate_end();
 			return;
 		} else {
@@ -4546,7 +4542,7 @@ ScriptEditor::ScriptEditor() {
 	script_editor = this;
 
 	script_container = memnew(DocumentEditorContainer(true, "ScriptEditor", "script_editor_cache.cfg"));
-	script_container->set_handled_resource_types({ "GDScript", "Script", "JSON" });
+	script_container->set_handled_resource_types({ "Script", "JSON" });
 	add_child(script_container);
 	connect("_focused", callable_mp(script_container, &DocumentEditorContainer::focus_active_editor));
 

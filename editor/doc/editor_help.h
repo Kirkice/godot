@@ -39,6 +39,8 @@
 #include "scene/gui/text_edit.h"
 #include "scene/main/timer.h"
 
+#include "modules/modules_enabled.gen.h"
+
 class FindBar : public HBoxContainer {
 	GDCLASS(FindBar, HBoxContainer);
 
@@ -411,37 +413,29 @@ public:
 	EditorHelpBitTooltip(Control *p_target, bool p_shortcut = false);
 };
 
+#ifdef MODULE_MONO_ENABLED
 class EditorSyntaxHighlighter;
 
 class EditorHelpHighlighter {
-public:
-	enum Language {
-		LANGUAGE_GDSCRIPT,
-		LANGUAGE_CSHARP,
-		LANGUAGE_MAX,
-	};
-
-private:
 	using HighlightData = Vector<Pair<int, Color>>;
 
 	static EditorHelpHighlighter *singleton;
 
-	HashMap<String, HighlightData> highlight_data_caches[LANGUAGE_MAX];
+	HashMap<String, HighlightData> highlight_data_cache;
+	TextEdit *text_edit = nullptr;
+	Ref<EditorSyntaxHighlighter> highlighter;
 
-	TextEdit *text_edits[LANGUAGE_MAX];
-	Ref<Script> scripts[LANGUAGE_MAX];
-	Ref<EditorSyntaxHighlighter> highlighters[LANGUAGE_MAX];
-
-	HighlightData _get_highlight_data(Language p_language, const String &p_source, bool p_use_cache);
+	HighlightData _get_highlight_data(const String &p_source, bool p_use_cache);
 
 public:
 	static void create_singleton();
 	static void free_singleton();
 	static EditorHelpHighlighter *get_singleton();
 
-	void highlight(RichTextLabel *p_rich_text_label, Language p_language, const String &p_source, bool p_use_cache);
+	void highlight(RichTextLabel *p_rich_text_label, const String &p_source, bool p_use_cache);
 	void clear_cache();
 
 	EditorHelpHighlighter();
 	virtual ~EditorHelpHighlighter();
 };
+#endif

@@ -1,13 +1,13 @@
 [
   {
     "name": "godot.execute",
-    "description": "Run a synchronous GDScript body after local approval (once or 15-minute client trust). root is the active edited scene root or null. Use EditorInterface directly; no wrapper or await. Returns value and output. Unsandboxed. Use EditorInterface.get_editor_undo_redo() to register reversible actions.",
+    "description": "Compile and run a synchronous Rust function body returning Variant after local approval. root: Option<Gd<Node>> is the active edited scene. godot::prelude::* and EditorInterface are imported. Example: root.map(|n| n.get_child_count()).unwrap_or(0).to_variant(). Returns value and output. Cargo build scripts and native code are unsandboxed; do not block the main thread.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
       "required": ["code"],
       "properties": {
-        "code": {"type": "string", "minLength": 1, "maxLength": 32768, "description": "Example: print(root.name)\\nreturn root.get_child_count()"}
+        "code": {"type": "string", "minLength": 1, "maxLength": 32768, "description": "Rust function body. Example: godot_print!(\"hello\"); 42.to_variant()"}
       }
     },
     "x-godot-permission": "editor-code",
@@ -184,7 +184,20 @@
     "x-godot-risk": "medium"
   },
   {
-    "description": "Reads and validates a project script.",
+    "name": "godot.script.validate",
+    "description": "Request local Rust approval for cargo check on the entire managed game crate. Specify a source under res://rust/src/. Unreferenced files and editor tools are not compiled.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["script_path"],
+      "properties": { "script_path": { "type": "string" } }
+    },
+    "x-godot-permission": "run-control",
+    "x-godot-requires-confirmation": true,
+    "x-godot-risk": "high"
+  },
+  {
+    "description": "Read UTF-8 Rust project source (.rs, up to 1 MiB) without running Cargo.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -192,6 +205,7 @@
           "type": "string"
         }
       },
+      "required": ["script_path"],
       "type": "object"
     },
     "name": "godot.script.inspect",
@@ -200,7 +214,7 @@
     "x-godot-risk": "low"
   },
   {
-    "description": "Creates, updates, or attaches a project script.",
+    "description": "Create/update Rust source (.rs), or attach a built managed Rust node by converting a local node with the exact base type. Attach requires class_name, its matching script_path and scene_path.",
     "inputSchema": {
       "additionalProperties": false,
       "required": ["action", "script_path"],
@@ -222,6 +236,7 @@
           "type": "string",
           "description": "Target project scene for attach."
         },
+        "class_name": { "type": "string", "description": "Registered Rust class for attach." },
         "node_path": {
           "type": "string",
           "description": "Node to attach to, relative to the scene root. Defaults to the root."
@@ -238,10 +253,11 @@
     "x-godot-risk": "high"
   },
   {
-    "description": "Searches project scripts.",
+    "description": "Recursively search project Rust sources up to 1 MiB, including the managed crate. Literal query, at most 256 files returned.",
     "inputSchema": {
       "additionalProperties": false,
-      "properties": {},
+      "required": ["query"],
+      "properties": { "query": { "type": "string", "minLength": 1 } },
       "type": "object"
     },
     "name": "godot.script.search",
@@ -417,7 +433,7 @@
     "x-godot-risk": "low"
   },
   {
-    "description": "Validate project scripts and scene files recursively, reporting failures. This is static validation, not a gameplay test suite.",
+    "description": "Validate scenes and registered node types recursively. Managed Rust projects also require local Rust approval for cargo check. This is not a gameplay test suite.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

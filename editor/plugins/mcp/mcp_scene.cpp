@@ -38,6 +38,7 @@
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
 #include "editor/editor_interface.h"
+#include "editor/plugins/rust_project.h"
 #include "scene/2d/camera_2d.h"
 #include "scene/2d/light_2d.h"
 #include "scene/2d/sprite_2d.h"
@@ -385,6 +386,10 @@ struct SceneInspection {
 		if (script.is_valid()) {
 			result["script"] = resource_info(script.ptr());
 		}
+		const String source = RustProject::node_source(p_node->get_class());
+		if (!source.is_empty()) {
+			result["rust_source"] = source;
+		}
 		Transform3D world;
 		Node3D *spatial = Object::cast_to<Node3D>(p_node);
 		if (spatial) {
@@ -511,6 +516,38 @@ Dictionary MCPService::_mutate_scene(const Variant &p_id, const String &p_name, 
 			if (!error.is_empty()) {
 				return _make_error(p_id, -32040, error);
 			}
+			if (p_name == "godot.script.attach") {
+				const String type = args.get("class_name", "");
+				const String source = args.get("script_path", "");
+				const String target = args.get("node_path", ".");
+				const PackedStringArray classes = RustProject::status()["classes"];
+				if (source.is_empty() || !classes.has(type) || RustProject::node_source(type) != source || !ClassDB::can_instantiate(type)) {
+					return _make_error(p_id, -32602, "Expected a built Rust node class and its matching project source.");
+				}
+				// Change only the type in an uncached scene. No constructors, reparenting or lost connections.
+				const Ref<PackedScene> packed = ResourceLoader::load(path, "PackedScene", ResourceLoader::CACHE_MODE_IGNORE);
+				if (packed.is_null()) {
+					return _make_error(p_id, -32033, "Scene could not be loaded.");
+				}
+				Ref<SceneState> state = packed->get_state();
+				for (int i = 0; i < state->get_node_count(); i++) {
+					if (String(state->get_node_path(i)).trim_prefix("./") != target.trim_prefix("./")) {
+						continue;
+					}
+					if (state->get_node_type(i) != ClassDB::get_parent_class(type)) {
+						return _make_error(p_id, -32602, "Only a local node of the exact Rust base type can be converted.");
+					}
+					for (int j = 0; j < state->get_node_property_count(i); j++) {
+						if (state->get_node_property_name(i, j) == SNAME("script")) {
+							return _make_error(p_id, -32602, "Cannot replace an existing script.");
+						}
+					}
+					state->set_node_type(i, type);
+					const Dictionary failure = _write_files(p_id, { { path, packed, {} } });
+					return failure.is_empty() ? _tool_response(p_id, { { "attached", true }, { "class_name", type }, { "scene_path", path }, { "node_path", target }, { "script_path", source } }) : failure;
+				}
+				return _make_error(p_id, -32034, "Scene node path was not found.");
+			}
 			if (create) {
 				const String type = args.get("root_type", "Node");
 				if (type != "Node" && type != "Node2D" && type != "Node3D" && type != "Control") {
@@ -598,7 +635,7 @@ Dictionary MCPService::_apply_scene_operation(const Variant &p_id, Node *p_root,
 		return { { "updated", true }, { "node_type", type }, { "node_name", node->get_name() }, { "parent_path", parent_path } };
 	}
 
-	const String path = p_args.get("node_path", p_action == "attach" ? "." : "");
+	const String path = p_args.get("node_path", "");
 	if (path.is_empty()) {
 		return _make_error(p_id, -32602, "Expected a scene operation and node_path.");
 	}
@@ -608,25 +645,7 @@ Dictionary MCPService::_apply_scene_operation(const Variant &p_id, Node *p_root,
 		return _make_error(p_id, -32034, "Node is missing or this operation cannot be saved in the current scene.");
 	}
 	Dictionary result{ { "updated", true }, { "node_path", path } };
-	if (p_action == "attach") {
-		const String script_path = p_args.get("script_path", "");
-		if (!_is_project_path(script_path) || script_path.get_extension() != "gd") {
-			return _make_error(p_id, -32602, "Expected a project GDScript path.");
-		}
-		const Ref<Script> script = ResourceLoader::load(_project_file_path(script_path), "Script", ResourceLoader::CACHE_MODE_IGNORE);
-		if (script.is_null() || !script->is_script_valid()) {
-			return _make_error(p_id, -32043, "Script could not be loaded or compiled.");
-		}
-		if (script->is_abstract() || !node->is_class(script->get_instance_base_type())) {
-			return _make_error(p_id, -32602, "Expected a non-abstract script compatible with " + node->get_class() + ".");
-		}
-		node->set_script(script);
-		if (node->get_script() != script) {
-			return _make_error(p_id, -32043, "Script could not be attached.");
-		}
-		result["script_path"] = script_path;
-		result["attached"] = true;
-	} else if (p_action == "remove_node") {
+	if (p_action == "remove_node") {
 		result["removed_name"] = node->get_name();
 		node->get_parent()->remove_child(node);
 		memdelete(node);

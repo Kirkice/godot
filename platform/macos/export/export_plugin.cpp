@@ -2003,6 +2003,9 @@ Error EditorExportPlatformMacOS::export_project(const Ref<EditorExportPreset> &p
 		return ERR_FILE_BAD_PATH;
 	}
 
+	RustExport rust(*this);
+	RETURN_IF_ERROR(rust.prepare(p_preset, p_debug));
+
 	EditorProgress ep("export", TTR("Exporting for macOS"), 3, true);
 
 	String src_pkg_name;

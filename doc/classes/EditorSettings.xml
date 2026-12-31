@@ -1351,33 +1351,6 @@
 			The port number to use to contact the HTTP and HTTPS proxy in the editor (for the asset store and export template downloads). See also [member network/http_proxy/host].
 			[b]Note:[/b] Godot currently doesn't automatically use system proxy settings, so you have to enter them manually here if needed.
 		</member>
-		<member name="network/language_server/enable_smart_resolve" type="bool" setter="" getter="">
-			If [code]true[/code] the language server will try to provide additional results when resolving symbols at the cost of showing wrong results. All symbols in the project are checked and resolved just based on their name, without taking context into account.
-			[codeblock]
-			func untyped(param):
-				param.print() # Will resolve to the global print method for e.g. hover hints.
-			[/codeblock]
-			When using static typing it is recommended to disable this setting, since it will mostly add false positives for typed code.
-			[b]Note:[/b] This setting also influences how symbols are resolved when using renaming capabilities.
-			[b]Note:[/b] The default value of this setting might change in future versions.
-		</member>
-		<member name="network/language_server/poll_limit_usec" type="int" setter="" getter="">
-			The upper limit of time, that the language server spends for IO each poll.
-		</member>
-		<member name="network/language_server/remote_host" type="String" setter="" getter="">
-			The host used to listen for language server clients.
-		</member>
-		<member name="network/language_server/remote_port" type="int" setter="" getter="">
-			The port used to listen for language server clients.
-			[b]Note:[/b] A port configured with command-line options will take priority over this setting: [code]--lsp-port &lt;port&gt;[/code].
-		</member>
-		<member name="network/language_server/show_native_symbols_in_editor" type="bool" setter="" getter="">
-			The declaration of native symbols can't be resolved to a position in the file system. If [code]true[/code] the language server will instead open the documentation for native symbols in the editor.
-			[b]Note:[/b] The VSCode plugin adds additional functionality which allows viewing Godot documentation directly in VSCode, so this option is usually not needed in VSCode.
-		</member>
-		<member name="network/language_server/use_thread" type="bool" setter="" getter="">
-			If [code]true[/code] the language server will run in a separate thread, if [code]false[/code] it will run on the main thread.
-		</member>
 		<member name="network/tls/editor_tls_certificates" type="String" setter="" getter="">
 			The TLS certificate bundle to use for HTTP requests made within the editor (e.g. from the Asset Store tab). If left empty, the [url=https://github.com/godotengine/godot/blob/master/thirdparty/certs/ca-bundle.crt]included Mozilla certificate bundle[/url] will be used.
 		</member>
@@ -1452,9 +1425,6 @@
 		<member name="text_editor/appearance/caret/type" type="int" setter="" getter="">
 			The shape of the caret to use in the script editor. [b]Line[/b] displays a vertical line to the left of the current character, whereas [b]Block[/b] displays an outline over the current character.
 		</member>
-		<member name="text_editor/appearance/drag_and_drop_info/show_drag_and_drop_info" type="bool" setter="" getter="">
-			If [code]true[/code], shows an info label listing available drop options when dragging an object into the script text editor.
-		</member>
 		<member name="text_editor/appearance/enable_inline_color_picker" type="bool" setter="" getter="">
 			If [code]true[/code], displays a colored button before any [Color] constructor in the script editor. Clicking on them allows the color to be modified through a color picker.
 		</member>
@@ -1523,10 +1493,6 @@
 		<member name="text_editor/behavior/files/convert_indent_on_save" type="bool" setter="" getter="">
 			If [code]true[/code], converts indentation to match the script editor's indentation settings when saving a script. See also [member text_editor/behavior/indent/type].
 		</member>
-		<member name="text_editor/behavior/files/drop_preload_resources_as_uid" type="bool" setter="" getter="">
-			If [code]true[/code], when dropping a [Resource] file to script editor while [kbd]Ctrl[/kbd] is held, the resource will be preloaded with a UID. If [code]false[/code], the resource will be preloaded with a path.
-			When you hold [kbd]Ctrl+Shift[/kbd], the behavior is reversed.
-		</member>
 		<member name="text_editor/behavior/files/open_dominant_script_on_scene_change" type="bool" setter="" getter="">
 			If [code]true[/code], opening a scene automatically opens the script attached to the root node, or the topmost node if the root has no script.
 		</member>
@@ -1590,19 +1556,6 @@
 			The speed of scrolling in lines per second when [member text_editor/behavior/navigation/smooth_scrolling] is [code]true[/code]. Higher values make the script scroll by faster when using the mouse wheel.
 			[b]Note:[/b] You can hold down [kbd]Alt[/kbd] while using the mouse wheel to temporarily scroll 5 times faster.
 		</member>
-		<member name="text_editor/completion/add_node_path_literals" type="bool" setter="" getter="">
-			If [code]true[/code], uses [NodePath] instead of [String] when appropriate for code autocompletion or for drag and dropping object properties into the script editor.
-		</member>
-		<member name="text_editor/completion/add_string_name_literals" type="bool" setter="" getter="">
-			If [code]true[/code], uses [StringName] instead of [String] when appropriate for code autocompletion.
-		</member>
-		<member name="text_editor/completion/add_type_hints" type="bool" setter="" getter="">
-			If [code]true[/code], automatically adds [url=$DOCS_URL/tutorials/scripting/gdscript/static_typing.html]GDScript static typing[/url] (such as [code]-&gt; void[/code] and [code]: int[/code]) in many situations where it's possible to, including when:
-			- Accepting a suggestion from code autocompletion;
-			- Creating a new script from a template;
-			- Connecting signals from the Signals dock;
-			- Creating variables prefixed with [annotation @GDScript.@onready], by dropping nodes from the Scene dock into the script editor while holding [kbd]Ctrl[/kbd].
-		</member>
 		<member name="text_editor/completion/auto_brace_complete" type="bool" setter="" getter="">
 			If [code]true[/code], automatically inserts the matching closing brace when the opening brace is inserted by typing or autocompletion. Also automatically removes the closing brace when pressing [kbd]Backspace[/kbd] on the opening brace. This includes brackets ([code]()[/code], [code][][/code], [code]{}[/code]), string quotation marks ([code]''[/code], [code]""[/code]), and comments ([code]/**/[/code]) if the language supports it.
 		</member>
@@ -1627,9 +1580,6 @@
 		<member name="text_editor/completion/put_callhint_tooltip_below_current_line" type="bool" setter="" getter="">
 			If [code]true[/code], the code completion tooltip will appear below the current line unless there is no space on screen below the current line. If [code]false[/code], the code completion tooltip will appear above the current line.
 		</member>
-		<member name="text_editor/completion/use_single_quotes" type="bool" setter="" getter="">
-			If [code]true[/code], performs string autocompletion with single quotes. If [code]false[/code], performs string autocompletion with double quotes (which matches the [url=$DOCS_URL/tutorials/scripting/gdscript/gdscript_styleguide.html]GDScript style guide[/url]).
-		</member>
 		<member name="text_editor/external/exec_flags" type="String" setter="" getter="">
 			The command-line arguments to pass to the external text editor that is run when [member text_editor/external/use_external_editor] is [code]true[/code]. See also [member text_editor/external/exec_path].
 		</member>
@@ -1639,9 +1589,6 @@
 		<member name="text_editor/external/use_external_editor" type="bool" setter="" getter="">
 			If [code]true[/code], uses an external editor instead of the built-in Script Editor. See also [member text_editor/external/exec_path] and [member text_editor/external/exec_flags].
 			[note]Even with this option disabled, it is possible to open specific files with the external editor configured in the above settings by right-clicking a file in the FileSystem dock and selecting [b]Open in External Program[/b].[/note]
-		</member>
-		<member name="text_editor/help/class_reference_examples" type="int" setter="" getter="">
-			Controls which multi-line code blocks should be displayed in the editor help. This setting does not affect single-line code literals in the editor help.
 		</member>
 		<member name="text_editor/help/help_font_size" type="int" setter="" getter="">
 			The font size to use for the editor help (built-in class reference).
@@ -1782,25 +1729,6 @@
 		</member>
 		<member name="text_editor/theme/highlighting/function_color" type="Color" setter="" getter="">
 			The script editor's function call color.
-			[b]Note:[/b] When using the GDScript syntax highlighter, this is only used when calling some functions since function definitions and global functions have their own colors [member text_editor/theme/highlighting/gdscript/function_definition_color] and [member text_editor/theme/highlighting/gdscript/global_function_color].
-		</member>
-		<member name="text_editor/theme/highlighting/gdscript/annotation_color" type="Color" setter="" getter="">
-			The GDScript syntax highlighter text color for annotations (e.g. [code]@export[/code]).
-		</member>
-		<member name="text_editor/theme/highlighting/gdscript/function_definition_color" type="Color" setter="" getter="">
-			The GDScript syntax highlighter text color for function definitions (e.g. the [code]_ready[/code] in [code]func _ready():[/code]).
-		</member>
-		<member name="text_editor/theme/highlighting/gdscript/global_function_color" type="Color" setter="" getter="">
-			The GDScript syntax highlighter text color for global functions, such as the ones in [@GlobalScope] (e.g. [code]preload()[/code]).
-		</member>
-		<member name="text_editor/theme/highlighting/gdscript/node_path_color" type="Color" setter="" getter="">
-			The GDScript syntax highlighter text color for [NodePath] literals (e.g. [code]^"position:x"[/code]).
-		</member>
-		<member name="text_editor/theme/highlighting/gdscript/node_reference_color" type="Color" setter="" getter="">
-			The GDScript syntax highlighter text color for node reference literals (e.g. [code]$"Sprite"[/code] and [code]%"Sprite"[/code]]).
-		</member>
-		<member name="text_editor/theme/highlighting/gdscript/string_name_color" type="Color" setter="" getter="">
-			The GDScript syntax highlighter text color for [StringName] literals (e.g. [code]&amp;"example"[/code]).
 		</member>
 		<member name="text_editor/theme/highlighting/keyword_color" type="Color" setter="" getter="">
 			The script editor's non-control flow keyword color (used for keywords like [code]var[/code], [code]func[/code], [code]extends[/code], ...).

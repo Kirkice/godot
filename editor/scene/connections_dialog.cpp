@@ -63,7 +63,7 @@ static Node *_find_first_script(Node *p_root, Node *p_node) {
 	if (p_node != p_root && p_node->get_owner() != p_root) {
 		return nullptr;
 	}
-	if (!p_node->get_script().is_null()) {
+	if (!p_node->get_script().is_null() || ClassDB::is_gdextension(p_node->get_class_name())) {
 		return p_node;
 	}
 
@@ -176,7 +176,7 @@ void ConnectDialog::ok_pressed() {
 	}
 	if (target->get_script().is_null()) {
 		if (!target->has_method(method_name)) {
-			error->set_text(TTR("Target method not found. Specify a valid method or attach a script to the target node."));
+			error->set_text(ClassDB::is_gdextension(target->get_class_name()) ? TTR("Choose a registered method. For Rust, mark the receiver with #[func] and rebuild.") : TTR("Target method not found. Specify a valid method or attach a script to the target node."));
 			error->popup_centered();
 			return;
 		}
@@ -417,14 +417,9 @@ void ConnectDialog::_update_method_tree() {
 		}
 	}
 
-	if (script_methods_only->is_pressed()) {
-		empty_tree_label->set_visible(root_item->get_first_child() == nullptr);
-		return;
-	}
-
-	// Get methods from each class in the hierarchy.
+	// Extension methods (including Rust #[func]) belong to the class, not a ScriptInstance.
 	StringName current_class = target->get_class_name();
-	do {
+	while (current_class != StringName() && (!script_methods_only->is_pressed() || ClassDB::is_gdextension(current_class))) {
 		TreeItem *class_item = method_tree->create_item(root_item);
 		class_item->set_text(0, current_class);
 		Ref<Texture2D> icon = get_editor_theme_icon(SNAME("Node"));
@@ -444,7 +439,7 @@ void ConnectDialog::_update_method_tree() {
 			_create_method_tree_items(methods, class_item);
 		}
 		current_class = ClassDB::get_parent_class_nocheck(current_class);
-	} while (current_class != StringName());
+	}
 
 	empty_tree_label->set_visible(root_item->get_first_child() == nullptr);
 }
@@ -760,7 +755,7 @@ void ConnectDialog::_advanced_pressed() {
 		error_label->hide();
 	} else {
 		reset_size();
-		connect_to_label->set_text(TTR("Connect to Script:"));
+		connect_to_label->set_text(ScriptServer::get_language_count() == 0 ? TTR("Connect to Extension Node:") : TTR("Connect to Script or Extension:"));
 		tree->set_connect_to_script_mode(true);
 
 		vbc_right->hide();
@@ -824,7 +819,7 @@ ConnectDialog::ConnectDialog() {
 
 	error_label = memnew(Label);
 	error_label->set_focus_mode(Control::FOCUS_ACCESSIBILITY);
-	error_label->set_text(TTR("Scene does not contain any script."));
+	error_label->set_text(TTR("No script or extension node found. Use Advanced to select a built-in node."));
 	vbc_left->add_child(error_label);
 	error_label->hide();
 
@@ -858,7 +853,7 @@ ConnectDialog::ConnectDialog() {
 	empty_tree_label->set_vertical_alignment(VERTICAL_ALIGNMENT_CENTER);
 	empty_tree_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD);
 
-	script_methods_only = memnew(CheckButton(TTR("Script Methods Only")));
+	script_methods_only = memnew(CheckButton(ScriptServer::get_language_count() == 0 ? TTR("Extension Methods Only") : TTR("Script and Extension Methods Only")));
 	method_vbc->add_child(script_methods_only);
 	script_methods_only->set_h_size_flags(Control::SIZE_SHRINK_END);
 	script_methods_only->set_pressed(EditorSettings::get_singleton()->get_project_metadata("editor_metadata", "show_script_methods_only", true));
@@ -1238,7 +1233,7 @@ void ConnectionsDock::_open_connection_dialog(TreeItem &p_item) {
 	Object *selected_object = ObjectDB::get_instance(selected_object_id);
 	Node *selected_node = Object::cast_to<Node>(selected_object);
 	Node *dst_node = selected_node->get_owner() ? selected_node->get_owner() : selected_node;
-	if (!dst_node || dst_node->get_script().is_null()) {
+	if (!dst_node || (dst_node->get_script().is_null() && !ClassDB::is_gdextension(dst_node->get_class_name()))) {
 		dst_node = _find_first_script(get_tree()->get_edited_scene_root(), get_tree()->get_edited_scene_root());
 	}
 	cd.source = selected_object;

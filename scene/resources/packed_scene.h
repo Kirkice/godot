@@ -222,6 +222,11 @@ public:
 	//build API
 
 	int add_name(const StringName &p_name);
+	void set_node_type(int p_idx, const StringName &p_type) {
+		ERR_FAIL_INDEX(p_idx, nodes.size());
+		ERR_FAIL_COND(nodes[p_idx].type == TYPE_INSTANTIATED || p_type == StringName());
+		nodes.write[p_idx].type = add_name(p_type);
+	}
 	int add_value(const Variant &p_value);
 	int add_node_path(const NodePath &p_path, const PackedInt32Array &p_uid_path);
 	int add_node(int p_parent, int p_owner, int p_type, int p_name, int p_instance, int p_index, int32_t p_unique_id);

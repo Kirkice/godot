@@ -35,11 +35,27 @@
 
 namespace RustProject {
 
+inline constexpr const char *EXTENSION = "res://rust_game.gdextension";
+
+bool is_managed();
+bool is_loaded();
+String validate_export(bool p_debug);
+String register_export_classes(bool p_debug);
+String artifact_path(bool p_debug = true);
+String export_config();
+
 bool is_valid_class_name(const String &p_class);
 bool exists();
+bool is_source_file(const String &p_path);
+bool is_script_path(const String &p_path);
+bool is_editor_tool(const String &p_path);
+String open_editor_tool(String &r_error);
+String prepare_editor_tool(const String &p_code);
+Variant run_editor_tool(const String &p_artifact, String &r_error);
 Dictionary status();
-Dictionary create(const String &p_class, String &r_error);
-Dictionary add_node(const String &p_class, String &r_error);
+String node_source(const String &p_class);
+Dictionary create(const String &p_class, String &r_error, const String &p_base = String(), bool p_countdown = false);
+Dictionary add_node(const String &p_class, String &r_error, const String &p_base = String(), bool p_countdown = false);
 Dictionary inspect(const String &p_class, String &r_error);
 Dictionary deploy(const String &p_artifact, String &r_error);
 String last_artifact();

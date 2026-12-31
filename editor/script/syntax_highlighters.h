@@ -84,6 +84,28 @@ public:
 	virtual Ref<EditorSyntaxHighlighter> _create() const override;
 };
 
+class EditorRustSyntaxHighlighter : public EditorSyntaxHighlighter {
+	GDCLASS(EditorRustSyntaxHighlighter, EditorSyntaxHighlighter)
+
+	struct LineState {
+		int comment_depth = 0;
+		bool doc_comment = false;
+		bool in_string = false;
+		int raw_hashes = -1;
+	};
+	Vector<LineState> end_states;
+	Color normal, keyword, flow, type, user_type, function, member, number, symbol, comment, doc_comment, literal;
+	void _invalidate_lines(int p_from, int p_to);
+
+public:
+	virtual void _update_cache() override;
+	virtual void _clear_highlighting_cache() override { end_states.clear(); }
+	virtual Dictionary _get_line_syntax_highlighting_impl(int p_line) override;
+	virtual PackedStringArray _get_supported_languages() const override { return { "rs" }; }
+	virtual String _get_name() const override { return "Rust"; }
+	virtual Ref<EditorSyntaxHighlighter> _create() const override;
+};
+
 class EditorJSONSyntaxHighlighter : public EditorSyntaxHighlighter {
 	GDCLASS(EditorJSONSyntaxHighlighter, EditorSyntaxHighlighter)
 

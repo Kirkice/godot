@@ -36,6 +36,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/object/callable_mp.h"
+#include "core/object/script_language.h"
 #include "editor/editor_node.h"
 #include "editor/editor_string_names.h"
 #include "editor/themes/editor_scale.h"
@@ -47,11 +48,6 @@ void EditorPluginSettings::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_WM_WINDOW_FOCUS_IN: {
 			update_plugins();
-		} break;
-
-		case NOTIFICATION_READY: {
-			plugin_config_dialog->connect("plugin_ready", callable_mp(EditorNode::get_singleton(), &EditorNode::_on_plugin_ready));
-			plugin_list->connect("button_clicked", callable_mp(this, &EditorPluginSettings::_cell_button_pressed));
 		} break;
 
 		case NOTIFICATION_TRANSLATION_CHANGED: {
@@ -133,7 +129,9 @@ void EditorPluginSettings::update_plugins() {
 				item->set_text(COLUMN_STATUS, TTRC("On"));
 				item->set_checked(COLUMN_STATUS, is_enabled);
 				item->set_editable(COLUMN_STATUS, true);
-				item->add_button(COLUMN_EDIT, get_editor_theme_icon(SNAME("Edit")), BUTTON_PLUGIN_EDIT, false, TTRC("Edit Plugin"));
+				if (plugin_config_dialog && ScriptServer::get_language_for_extension(scr.get_extension())) {
+					item->add_button(COLUMN_EDIT, get_editor_theme_icon(SNAME("Edit")), BUTTON_PLUGIN_EDIT, false, TTRC("Edit Plugin"));
+				}
 			}
 		}
 	}
@@ -219,10 +217,6 @@ Vector<String> EditorPluginSettings::_get_plugins(const String &p_dir) {
 EditorPluginSettings::EditorPluginSettings() {
 	ProjectSettings::get_singleton()->add_hidden_prefix("editor_plugins/");
 
-	plugin_config_dialog = memnew(PluginConfigDialog);
-	plugin_config_dialog->config("");
-	add_child(plugin_config_dialog);
-
 	if (Engine::get_singleton()->is_recovery_mode_hint()) {
 		HBoxContainer *c = memnew(HBoxContainer);
 		add_child(c);
@@ -244,42 +238,51 @@ EditorPluginSettings::EditorPluginSettings() {
 	Label *label = memnew(Label(TTRC("Installed Plugins:")));
 	label->set_theme_type_variation("HeaderSmall");
 	title_hb->add_child(label);
-	title_hb->add_spacer();
-	Button *create_plugin_button = memnew(Button(TTRC("Create New Plugin")));
-	create_plugin_button->connect(SceneStringName(pressed), callable_mp(this, &EditorPluginSettings::_create_clicked));
-	title_hb->add_child(create_plugin_button);
+	if (ScriptServer::get_language_count() > 0) {
+		plugin_config_dialog = memnew(PluginConfigDialog);
+		plugin_config_dialog->connect("plugin_ready", callable_mp(EditorNode::get_singleton(), &EditorNode::_on_plugin_ready));
+		add_child(plugin_config_dialog);
+
+		title_hb->add_spacer();
+		Button *create_plugin_button = memnew(Button(TTRC("Create New Plugin")));
+		create_plugin_button->connect(SceneStringName(pressed), callable_mp(this, &EditorPluginSettings::_create_clicked));
+		title_hb->add_child(create_plugin_button);
+	}
 	add_child(title_hb);
 
 	plugin_list = memnew(Tree);
 	plugin_list->set_v_size_flags(SIZE_EXPAND_FILL);
 	plugin_list->set_theme_type_variation("TreeTable");
 	plugin_list->set_hide_folding(true);
-	plugin_list->set_columns(COLUMN_MAX);
+	plugin_list->set_columns(plugin_config_dialog ? COLUMN_MAX : COLUMN_EDIT);
 	plugin_list->set_column_titles_visible(true);
 	plugin_list->set_column_title(COLUMN_STATUS, TTRC("Enabled"));
 	plugin_list->set_column_title(COLUMN_NAME, TTRC("Name"));
 	plugin_list->set_column_title(COLUMN_VERSION, TTRC("Version"));
 	plugin_list->set_column_title(COLUMN_AUTHOR, TTRC("Author"));
-	plugin_list->set_column_title(COLUMN_EDIT, TTRC("Edit"));
 	plugin_list->set_column_title_alignment(COLUMN_STATUS, HORIZONTAL_ALIGNMENT_LEFT);
 	plugin_list->set_column_title_alignment(COLUMN_NAME, HORIZONTAL_ALIGNMENT_LEFT);
 	plugin_list->set_column_title_alignment(COLUMN_VERSION, HORIZONTAL_ALIGNMENT_LEFT);
 	plugin_list->set_column_title_alignment(COLUMN_AUTHOR, HORIZONTAL_ALIGNMENT_LEFT);
-	plugin_list->set_column_title_alignment(COLUMN_EDIT, HORIZONTAL_ALIGNMENT_LEFT);
 	plugin_list->set_column_expand(COLUMN_STATUS, false);
 	plugin_list->set_column_expand(COLUMN_NAME, true);
 	plugin_list->set_column_expand(COLUMN_VERSION, false);
 	plugin_list->set_column_expand(COLUMN_AUTHOR, false);
-	plugin_list->set_column_expand(COLUMN_EDIT, false);
 	plugin_list->set_column_clip_content(COLUMN_STATUS, true);
 	plugin_list->set_column_clip_content(COLUMN_NAME, true);
 	plugin_list->set_column_clip_content(COLUMN_VERSION, true);
 	plugin_list->set_column_clip_content(COLUMN_AUTHOR, true);
-	plugin_list->set_column_clip_content(COLUMN_EDIT, true);
 	plugin_list->set_column_custom_minimum_width(COLUMN_STATUS, 80 * EDSCALE);
 	plugin_list->set_column_custom_minimum_width(COLUMN_VERSION, 100 * EDSCALE);
 	plugin_list->set_column_custom_minimum_width(COLUMN_AUTHOR, 250 * EDSCALE);
-	plugin_list->set_column_custom_minimum_width(COLUMN_EDIT, 40 * EDSCALE);
+	if (plugin_config_dialog) {
+		plugin_list->set_column_title(COLUMN_EDIT, TTRC("Edit"));
+		plugin_list->set_column_title_alignment(COLUMN_EDIT, HORIZONTAL_ALIGNMENT_LEFT);
+		plugin_list->set_column_expand(COLUMN_EDIT, false);
+		plugin_list->set_column_clip_content(COLUMN_EDIT, true);
+		plugin_list->set_column_custom_minimum_width(COLUMN_EDIT, 40 * EDSCALE);
+		plugin_list->connect("button_clicked", callable_mp(this, &EditorPluginSettings::_cell_button_pressed));
+	}
 	plugin_list->set_hide_root(true);
 	plugin_list->connect("item_edited", callable_mp(this, &EditorPluginSettings::_plugin_activity_changed), CONNECT_DEFERRED);
 

@@ -160,8 +160,10 @@ class Runner:
         if not root.is_absolute() or not root.is_dir():
             raise CargoError("Expected an absolute project directory.")
         self.root = root.resolve()
-        self.crate = self.root / "rust"
         self.work = self.root / ".godot/rust"
+        self.editor_tool = result["action"] == "editor-tool"
+        self.library = f"godot_editor_task_{self.parent}" if self.editor_tool else "godot_game"
+        self.crate = self.work / self.library if self.editor_tool else self.root / "rust"
         self.cwd = self.crate if self.crate.is_dir() else self.root
         home = Path.home().resolve()
         self.env, self.dirs = environment(self.root, self.work, home)
@@ -229,8 +231,8 @@ class Runner:
                     remaining -= 1
                     continue
                 stdout, line = item
-                if probe and stdout and not version:
-                    version = line.strip()[:256]
+                if probe and stdout:
+                    version = (version + line)[:8192]
                 if stdout and not probe and not fetch and line.startswith("{") and self.cargo_message(line):
                     continue
                 self.log(line)
@@ -247,7 +249,27 @@ class Runner:
             elif process.poll() is None:
                 process.kill()
             process.wait()
-        return version
+        return version.strip()
+
+    def select_installed_toolchain(self, cargo):
+        # Only override an outdated rustup default, never a project's pinned toolchain.
+        rustup = cargo.with_name("rustup.exe" if os.name == "nt" else "rustup")
+        if not rustup.is_file() or rustup.resolve().is_relative_to(self.root):
+            return False
+        active = self.run([str(rustup), "show", "active-toolchain"], probe=True)
+        if not active.endswith(" (default)"):
+            return False
+        host = active.split("-", 1)[-1].split()[0]
+        installed = self.run([str(rustup), "toolchain", "list"], probe=True)
+        candidates = {}
+        for line in installed.splitlines():
+            match = re.match(r"(\d+)\.(\d+)\.(\d+)-" + re.escape(host) + r"(?=\s|$)", line)
+            if match and tuple(map(int, match.groups()[:2])) >= (1, 94):
+                candidates[tuple(map(int, match.groups()))] = match[0]
+        if not candidates:
+            return False
+        self.env["RUSTUP_TOOLCHAIN"] = candidates[max(candidates)]
+        return True
 
     def toolchain(self, action):
         versions = {}
@@ -271,7 +293,7 @@ class Runner:
             # Keep the proxy basename intact: rustup selects the tool by argv[0].
             version = self.run([str(exe), "--version"], probe=True)
             if self.result["exit_code"] != 0 or not version:
-                missing = "'clippy-driver' is not installed" in self.result["output"]
+                missing = f"'{name}' is not installed" in self.result["output"]
                 if tool == "clippy-driver" and action == "toolchain" and missing:
                     versions[tool] = ""
                     self.result["exit_code"] = 0
@@ -280,6 +302,10 @@ class Runner:
             versions[tool] = version
             if tool != "clippy-driver":
                 match = re.match(rf"{tool} (\d+)\.(\d+)", version)
+                if tool == "cargo" and match and tuple(map(int, match.groups())) < (1, 94) and self.select_installed_toolchain(exe):
+                    version = self.run([str(exe), "--version"], probe=True)
+                    versions[tool] = version
+                    match = re.match(rf"{tool} (\d+)\.(\d+)", version)
                 if not match or tuple(map(int, match.groups())) < (1, 94):
                     raise CargoError(f"Rust 1.94 or newer is required; found {version}.")
             if tool == "cargo":
@@ -298,7 +324,7 @@ class Runner:
         reason = data.get("reason")
         if reason == "compiler-artifact":
             target = data["target"]
-            if target["name"] == "godot_game" and "cdylib" in target["crate_types"]:
+            if target["name"] == self.library and "cdylib" in target["crate_types"]:
                 if Path(data["manifest_path"]) == self.crate / "Cargo.toml":
                     for filename in data["filenames"]:
                         path = Path(filename)
@@ -317,6 +343,9 @@ class Runner:
                     path = (self.crate / filename).resolve()
                     if path.is_relative_to(self.root):
                         filename = self.resource_path(path)
+                if self.editor_tool and filename == self.resource_path(self.crate / "src/task.rs"):
+                    span["line_start"] = max(1, span["line_start"] - 1)
+                    span["line_end"] = max(1, span["line_end"] - 1)
                 diagnostics.append(
                     {
                         "code": (msg.get("code") or {}).get("code", "")[:100],
@@ -359,12 +388,21 @@ class Runner:
         if self.result["exit_code"] != 0:
             raise CargoError("Cargo fetch failed. Check network access, Cargo.lock and the dependency versions.")
         self.env["CARGO_NET_OFFLINE"] = "true"
-        self.run([self.cargo, action, "--locked", "--offline", "--message-format=json"])
+        cargo_action = "build" if action in ("export-debug", "export-release", "editor-tool") else action
+        command = [self.cargo, cargo_action, "--locked", "--offline", "--message-format=json"]
+        if action == "export-release":
+            command.extend(["--lib", "--release"])
+        elif cargo_action == "build":
+            command.append("--lib")
+            if not self.editor_tool:
+                # Keep native debugging for the game, not ephemeral snippets or engine bindings.
+                command.extend(["--config", "profile.dev.package.godot_game.debug=2"])
+        self.run(command)
         if self.result["exit_code"] != 0:
             raise CargoError(f"Cargo {action} failed. See diagnostics and output.")
-        if action == "build":
+        if cargo_action == "build":
             if not self.artifact or not self.artifact.is_file():
-                raise CargoError("Cargo did not produce the godot_game cdylib under .godot/rust/target.")
+                raise CargoError(f"Cargo did not produce the {self.library} cdylib under .godot/rust/target.")
             self.result["artifact"] = self.resource_path(self.artifact)
 
 
@@ -382,8 +420,10 @@ def main():
         else "No OS sandbox: build scripts and tests run with your permissions. Cargo builds offline.",
     }
     try:
-        if len(sys.argv) not in (3, 4) or action not in ("toolchain", "check", "build", "test", "clippy"):
-            raise CargoError("Expected PROJECT_ROOT and one of toolchain, check, build, test, clippy.")
+        if len(sys.argv) not in (3, 4) or action not in (
+            "toolchain", "check", "build", "test", "clippy", "export-debug", "export-release", "editor-tool"
+        ):
+            raise CargoError("Expected PROJECT_ROOT and a supported Rust action.")
         runner = Runner(result)
         runner.execute(action)
         runner.check_connection()

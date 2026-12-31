@@ -550,7 +550,7 @@ void SceneTreeEditor::_update_node(Node *p_node, TreeItem *p_item, bool p_part_o
 
 		Ref<Script> scr = p_node->get_script();
 		bool has_custom_script = scr.is_valid() && EditorNode::get_singleton()->get_object_custom_type_base(p_node) == scr;
-		if (scr.is_null() || has_custom_script) {
+		if ((scr.is_null() && !ClassDB::is_gdextension(p_node->get_class_name())) || has_custom_script) {
 			_set_item_custom_color(p_item, get_theme_color(SNAME("font_disabled_color"), EditorStringName(Editor)));
 			p_item->set_selectable(0, false);
 

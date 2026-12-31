@@ -1907,6 +1907,11 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF_BASIC("input_devices/compatibility/windows/disable_raw_event_bulk_processing", false);
 
 	// These properties will not show up in the dialog. If you want to exclude whole groups, use add_hidden_prefix().
+#ifdef TOOLS_ENABLED
+	// Projects saved by other editors may still contain language-specific overrides.
+	add_hidden_prefix("debug/gdscript/");
+	add_hidden_prefix("debug/settings/gdscript/");
+#endif
 	GLOBAL_DEF_INTERNAL("application/config/features", PackedStringArray());
 	GLOBAL_DEF_INTERNAL("internationalization/locale/translation_remaps", PackedStringArray());
 	GLOBAL_DEF_INTERNAL("internationalization/locale/translations", PackedStringArray());

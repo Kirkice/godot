@@ -487,6 +487,12 @@ for path in module_search_paths:
     # Note: custom modules can override built-in ones.
     modules_detected.update(modules)
 
+# Exclude GDScript from both editor and export builds, including custom module overrides.
+modules_detected.pop("gdscript", None)
+if methods.get_cmdline_bool("module_gdscript_enabled", False):
+    print_error("GDScript is disabled in this engine. Use Rust via GDExtension instead.")
+    Exit(255)
+
 # Add module options.
 for name, path in modules_detected.items():
     sys.path.insert(0, path)

@@ -107,7 +107,16 @@ uint64_t FileAccessWindowsPipe::get_length() const {
 	ERR_FAIL_COND_V_MSG(fd[0] == nullptr, -1, "Pipe must be opened before use.");
 
 	DWORD buf_rem = 0;
-	ERR_FAIL_COND_V(!PeekNamedPipe(fd[0], nullptr, 0, nullptr, &buf_rem, nullptr), 0);
+	if (!PeekNamedPipe(fd[0], nullptr, 0, nullptr, &buf_rem, nullptr)) {
+		// A subprocess closing its output after the last byte is normal EOF.
+		const DWORD error = GetLastError();
+		if (error == ERROR_BROKEN_PIPE) {
+			last_error = ERR_FILE_EOF;
+			return 0;
+		}
+		last_error = ERR_FILE_CANT_READ;
+		ERR_FAIL_V_MSG(0, vformat("Cannot query pipe length (Windows error %d).", error));
+	}
 	return buf_rem;
 }
 

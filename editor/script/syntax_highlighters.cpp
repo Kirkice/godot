@@ -31,9 +31,12 @@
 #include "syntax_highlighters.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
+#include "core/string/char_utils.h"
 #include "editor/settings/editor_settings.h"
+#include "scene/gui/text_edit.h"
 #include "scene/resources/shader.h"
 #include "servers/rendering/shader_preprocessor.h"
 #include "servers/rendering/shader_types.h"
@@ -204,6 +207,172 @@ Ref<EditorSyntaxHighlighter> EditorPlainTextSyntaxHighlighter::_create() const {
 }
 
 ////
+
+Ref<EditorSyntaxHighlighter> EditorRustSyntaxHighlighter::_create() const {
+	Ref<EditorRustSyntaxHighlighter> highlighter;
+	highlighter.instantiate();
+	return highlighter;
+}
+
+void EditorRustSyntaxHighlighter::_invalidate_lines(int p_from, int p_to) {
+	const int first = MIN(p_from, p_to);
+	if (first < end_states.size()) {
+		end_states.resize(first);
+	}
+}
+
+void EditorRustSyntaxHighlighter::_update_cache() {
+	const Callable invalidate = callable_mp(this, &EditorRustSyntaxHighlighter::_invalidate_lines);
+	if (!text_edit->is_connected("lines_edited_from", invalidate)) {
+		text_edit->connect("lines_edited_from", invalidate);
+	}
+	normal = text_edit->get_font_color();
+	keyword = EDITOR_GET("text_editor/theme/highlighting/keyword_color");
+	flow = EDITOR_GET("text_editor/theme/highlighting/control_flow_keyword_color");
+	type = EDITOR_GET("text_editor/theme/highlighting/base_type_color");
+	user_type = EDITOR_GET("text_editor/theme/highlighting/user_type_color");
+	function = EDITOR_GET("text_editor/theme/highlighting/function_color");
+	member = EDITOR_GET("text_editor/theme/highlighting/member_variable_color");
+	number = EDITOR_GET("text_editor/theme/highlighting/number_color");
+	symbol = EDITOR_GET("text_editor/theme/highlighting/symbol_color");
+	comment = EDITOR_GET("text_editor/theme/highlighting/comment_color");
+	doc_comment = EDITOR_GET("text_editor/theme/highlighting/doc_comment_color");
+	literal = EDITOR_GET("text_editor/theme/highlighting/string_color");
+}
+
+Dictionary EditorRustSyntaxHighlighter::_get_line_syntax_highlighting_impl(int p_line) {
+	static const HashSet<String> keywords = { "as", "async", "const", "crate", "dyn", "enum", "extern", "false", "fn", "impl", "in", "let", "mod", "move", "mut", "pub", "ref", "self", "Self", "static", "struct", "super", "trait", "true", "type", "union", "unsafe", "use", "where" };
+	static const HashSet<String> control = { "await", "break", "continue", "else", "for", "if", "loop", "match", "return", "while", "yield" };
+	static const HashSet<String> primitives = { "bool", "char", "str", "f32", "f64", "isize", "usize", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "real" };
+
+	// On a jump into uncached text, establish the lexical state in document order.
+	for (int i = end_states.size(); i < p_line; i++) {
+		get_line_syntax_highlighting(i);
+	}
+	LineState state = p_line > 0 ? end_states[p_line - 1] : LineState();
+	const String line = text_edit->get_line_with_ime(p_line);
+	const int length = line.length();
+	Dictionary colors;
+	Color previous = normal;
+	int i = 0;
+	while (i < length) {
+		const int start = i;
+		const char32_t c = line[i];
+		const char32_t next = line[i + 1];
+		Color color = normal;
+		if (state.comment_depth > 0 || (!state.in_string && c == '/' && next == '*')) {
+			if (state.comment_depth == 0) {
+				state.doc_comment = line[i + 2] == '!' || (line[i + 2] == '*' && line[i + 3] != '/');
+			}
+			color = state.doc_comment ? doc_comment : comment;
+			if (c == '/' && next == '*') {
+				state.comment_depth++;
+				i += 2;
+			} else if (c == '*' && next == '/') {
+				state.comment_depth--;
+				i += 2;
+			} else {
+				i++;
+			}
+		} else if (state.in_string) {
+			color = literal;
+			i++;
+			if (c == '\\' && state.raw_hashes < 0 && i < length) {
+				i++;
+			} else if (c == '"') {
+				int hashes = 0;
+				while (hashes < state.raw_hashes && line[i] == '#') {
+					hashes++;
+					i++;
+				}
+				state.in_string = hashes < state.raw_hashes;
+			}
+		} else if (c == '/' && next == '/') {
+			color = line[i + 2] == '!' || line[i + 2] == '/' ? doc_comment : comment;
+			i = length;
+		} else if (c == '"') {
+			state.in_string = true;
+			state.raw_hashes = -1;
+			color = literal;
+			i++;
+		} else if (c == '\'') {
+			// A lifetime ('a, 'static) must not swallow the rest of the line as a char.
+			i++;
+			if ((next == '_' || is_unicode_identifier_start(next)) && line[i + 1] != '\'') {
+				while (i < length && is_unicode_identifier_continue(line[i])) {
+					i++;
+				}
+				color = keyword;
+			} else {
+				while (i < length) {
+					const char32_t ch = line[i++];
+					if (ch == '\'') {
+						break;
+					}
+					if (ch == '\\' && i < length) {
+						i++;
+					}
+				}
+				color = literal;
+			}
+		} else if (is_digit(c)) {
+			color = number;
+			i++;
+			while (i < length && (is_ascii_identifier_char(line[i]) || (line[i] == '.' && is_digit(line[i + 1])))) {
+				i++;
+			}
+		} else if (c == '_' || is_unicode_identifier_start(c)) {
+			i++;
+			while (i < length && is_unicode_identifier_continue(line[i])) {
+				i++;
+			}
+			const String word = line.substr(start, i - start);
+			if (word == "r" || word == "br" || word == "cr") {
+				int quote = i;
+				while (line[quote] == '#') {
+					quote++;
+				}
+				if (line[quote] == '"') {
+					state.in_string = true;
+					state.raw_hashes = quote - i;
+					i = quote + 1;
+				}
+			}
+			if (state.in_string) {
+				color = literal;
+			} else if (keywords.has(word)) {
+				color = keyword;
+			} else if (control.has(word)) {
+				color = flow;
+			} else if (primitives.has(word)) {
+				color = type;
+			} else if (line[i] == '(' || line[i] == '!') {
+				color = function;
+			} else if (is_ascii_upper_case(c)) {
+				color = user_type;
+			} else if (start >= 2 && line[start - 1] == '[' && line[start - 2] == '#') {
+				color = keyword;
+			} else if ((start > 0 && line[start - 1] == '.') || (line[i] == ':' && line[i + 1] != ':')) {
+				color = member;
+			}
+		} else {
+			color = is_whitespace(c) ? normal : symbol;
+			i++;
+		}
+		if (color != previous) {
+			Dictionary info;
+			info["color"] = color;
+			colors[start] = info;
+			previous = color;
+		}
+	}
+	if (p_line == end_states.size()) {
+		end_states.push_back(state);
+	} else {
+		end_states.write[p_line] = state;
+	}
+	return colors;
+}
 
 void EditorJSONSyntaxHighlighter::_update_cache() {
 	highlighter->set_text_edit(text_edit);

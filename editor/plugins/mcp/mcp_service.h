@@ -109,7 +109,8 @@ class MCPService : public Node {
 	void _review_request(const Dictionary &p_request);
 	void _resolve_review(bool p_approved, bool p_trust);
 	void _revoke_session();
-	Dictionary _execute(const Variant &p_id, const String &p_code, bool p_session);
+	void _execute(const Variant &p_id, const String &p_code, bool p_grant, bool p_trusted = false);
+	void _tool_compiled(const Dictionary &p_result, const String &p_error, uint64_t p_connection, bool p_grant, bool p_trusted);
 	void _begin_operation(Node *p_operation, const Variant &p_id, uint64_t p_timeout_ms);
 	void _finish_operation(const Dictionary &p_result, const String &p_error);
 	void _finish_rust_operation(const Dictionary &p_result, const String &p_error, uint64_t p_connection);

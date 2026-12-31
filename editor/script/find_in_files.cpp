@@ -40,6 +40,7 @@
 #include "editor/editor_string_names.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/plugins/rust_project.h"
 #include "editor/script/script_editor_plugin.h"
 #include "editor/script/script_text_editor.h"
 #include "editor/settings/editor_command_palette.h"
@@ -270,9 +271,8 @@ void FindInFilesSearch::_scan_dir(const String &p_path, PackedStringArray &r_out
 			break;
 		}
 
-		// If there is a .gdignore file in the directory, clear all the files/folders
-		// to be searched on this path and skip searching the directory.
-		if (file == ".gdignore") {
+		// The managed crate is hidden from the importer, not from source search.
+		if (file == ".gdignore" && !(p_path == "res://rust" && RustProject::exists())) {
 			r_out_folders.clear();
 			r_out_files_to_scan.clear();
 			break;
@@ -283,7 +283,7 @@ void FindInFilesSearch::_scan_dir(const String &p_path, PackedStringArray &r_out
 		if (file.begins_with(".") || file == project_data_dir_name) {
 			continue;
 		}
-		if (dir->current_is_hidden()) {
+		if (dir->current_is_hidden() || dir->is_link(p_path.path_join(file)) || (p_path == "res://rust" && file == "target")) {
 			continue;
 		}
 
@@ -760,7 +760,7 @@ FindInFilesSearchPanel::FindInFilesSearchPanel() {
 
 	excludes_line_edit = memnew(LineEdit);
 	excludes_line_edit->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-	excludes_line_edit->set_placeholder(TTRC("Example: res://addons,scenes/test/*.gd"));
+	excludes_line_edit->set_placeholder(TTRC("Example: res://addons,rust/tools/*.rs"));
 	excludes_line_edit->set_accessibility_name(TTRC("Excludes"));
 	excludes_line_edit->set_keep_editing_on_text_submit(true);
 	excludes_line_edit->connect(SceneStringName(text_changed), callable_mp(this, &FindInFilesSearchPanel::_on_search_modified).unbind(1));
@@ -775,7 +775,7 @@ FindInFilesSearchPanel::FindInFilesSearchPanel() {
 
 	includes_line_edit = memnew(LineEdit);
 	includes_line_edit->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-	includes_line_edit->set_placeholder(TTRC("Example: scripts,scenes/*/test.gd"));
+	includes_line_edit->set_placeholder(TTRC("Example: rust/src,rust/tools/*.rs"));
 	includes_line_edit->set_accessibility_name(TTRC("Includes"));
 	includes_line_edit->set_keep_editing_on_text_submit(true);
 	includes_line_edit->connect(SceneStringName(text_changed), callable_mp(this, &FindInFilesSearchPanel::_on_search_modified).unbind(1));

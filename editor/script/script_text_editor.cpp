@@ -49,7 +49,6 @@
 #include "editor/gui/editor_toaster.h"
 #include "editor/inspector/editor_context_menu_plugin.h"
 #include "editor/inspector/editor_inspector.h"
-#include "editor/inspector/multi_node_edit.h"
 #include "editor/script/find_in_files.h"
 #include "editor/script/script_editor_navigation_marker.h"
 #include "editor/script/syntax_highlighters.h"
@@ -190,9 +189,6 @@ void ScriptTextEditor::apply_code() {
 	if (script.is_valid()) {
 		script->set_source_code(code_editor->get_text_editor()->get_text());
 		script->update_exports();
-		if (!pending_dragged_exports.is_empty()) {
-			_assign_dragged_export_variables();
-		}
 	}
 
 	code_editor->get_text_editor()->get_syntax_highlighter()->update_cache();
@@ -293,14 +289,6 @@ void ScriptTextEditor::_load_theme_settings() {
 		error_underline_color = updated_error_underline_color;
 	}
 
-	Ref<StyleBoxFlat> drag_info_sb = drag_info_label->get_theme_stylebox(CoreStringName(normal));
-	drag_info_sb->set_bg_color(EDITOR_GET("text_editor/theme/highlighting/completion_background_color"));
-	Color info_color = EDITOR_GET("text_editor/theme/highlighting/text_color");
-	info_color.a = 0.5f;
-	drag_info_sb->set_border_color(info_color);
-	info_color.a = 0.7f;
-	drag_info_label->add_theme_color_override(SceneStringName(font_color), info_color);
-
 	theme_loaded = true;
 	Ref<Script> script = edited_res;
 	if (script.is_valid()) {
@@ -358,38 +346,6 @@ void ScriptTextEditor::_show_errors_panel(bool p_show) {
 	errors_panel->set_visible(p_show);
 }
 
-bool ScriptTextEditor::_warning_clicked(const Variant &p_line) {
-	if (CodeEditorBase::_warning_clicked(p_line)) {
-		return true;
-	} else if (p_line.get_type() == Variant::DICTIONARY) {
-		Dictionary meta = p_line.operator Dictionary();
-		const int line = meta["line"].operator int64_t();
-		const String code = meta["code"].operator String();
-		const String quote_style = EDITOR_GET("text_editor/completion/use_single_quotes") ? "'" : "\"";
-
-		CodeEdit *text_editor = code_editor->get_text_editor();
-		String prev_line = line > 0 ? text_editor->get_line(line - 1) : "";
-		if (prev_line.contains("@warning_ignore")) {
-			const int closing_bracket_idx = prev_line.find_char(')');
-			const String text_to_insert = ", " + code.quote(quote_style);
-			text_editor->insert_text(text_to_insert, line - 1, closing_bracket_idx);
-		} else {
-			const int indent = text_editor->get_indent_level(line) / text_editor->get_indent_size();
-			String annotation_indent;
-			if (!text_editor->is_indent_using_spaces()) {
-				annotation_indent = String("\t").repeat(indent);
-			} else {
-				annotation_indent = String(" ").repeat(text_editor->get_indent_size() * indent);
-			}
-			text_editor->insert_line_at(line, annotation_indent + "@warning_ignore(" + code.quote(quote_style) + ")");
-		}
-
-		_validate_script();
-		return true;
-	}
-	return false;
-}
-
 void ScriptTextEditor::_error_clicked(const Variant &p_line) {
 	if (p_line.get_type() == Variant::INT) {
 		goto_line_centered(p_line.operator int64_t());
@@ -412,7 +368,6 @@ void ScriptTextEditor::_error_clicked(const Variant &p_line) {
 }
 
 void ScriptTextEditor::_on_mouse_exited() {
-	drag_info_label->hide();
 	hover_tooltip_timer->stop();
 }
 
@@ -968,10 +923,6 @@ void ScriptTextEditor::_validate_script() {
 	_update_errors();
 	_update_background_color();
 
-	if (!pending_dragged_exports.is_empty()) {
-		_assign_dragged_export_variables();
-	}
-
 	TextEditorBase::_validate_script();
 }
 
@@ -981,9 +932,8 @@ void ScriptTextEditor::_update_warnings() {
 
 	bool has_connections_table = false;
 	// Add missing connections.
-	if (GLOBAL_GET("debug/gdscript/warnings/enable")) {
-		Node *base = get_tree()->get_edited_scene_root();
-		if (base && missing_connections.size() > 0) {
+	if (!missing_connections.is_empty()) {
+		if (Node *base = get_tree()->get_edited_scene_root()) {
 			has_connections_table = true;
 			warnings_panel->push_table(1);
 			for (const Connection &connection : missing_connections) {
@@ -1010,20 +960,8 @@ void ScriptTextEditor::_update_warnings() {
 	}
 
 	// Add script warnings.
-	warnings_panel->push_table(3);
+	warnings_panel->push_table(2);
 	for (const EditorLanguage::Warning &w : warnings) {
-		Dictionary ignore_meta;
-		ignore_meta["line"] = w.start_line - 1;
-		ignore_meta["code"] = w.string_code.to_lower();
-		warnings_panel->push_cell();
-		warnings_panel->push_meta(ignore_meta);
-		warnings_panel->push_color(
-				warnings_panel->get_theme_color(SNAME("accent_color"), EditorStringName(Editor)).lerp(warnings_panel->get_theme_color(SNAME("mono_color"), EditorStringName(Editor)), 0.5f));
-		warnings_panel->add_text(TTR("[Ignore]"));
-		warnings_panel->pop(); // Color.
-		warnings_panel->pop(); // Meta ignore.
-		warnings_panel->pop(); // Cell.
-
 		warnings_panel->push_cell();
 		warnings_panel->push_meta(w.start_line - 1);
 		warnings_panel->push_color(warnings_panel->get_theme_color(SNAME("warning_color"), EditorStringName(Editor)));
@@ -1983,9 +1921,6 @@ void ScriptTextEditor::_notification(int p_what) {
 			inline_color_options->add_theme_font_override("font", code_font);
 			inline_color_options->get_popup()->add_theme_font_override("font", code_font);
 		} break;
-		case NOTIFICATION_DRAG_END: {
-			drag_info_label->hide();
-		} break;
 	}
 }
 
@@ -2009,47 +1944,10 @@ bool ScriptTextEditor::can_drop_data_fw(const Point2 &p_point, const Variant &p_
 					String(d["type"]) == "nodes" ||
 					String(d["type"]) == "obj_property" ||
 					String(d["type"]) == "files_and_dirs")) {
-		_set_drop_info_text(d);
 		return true;
 	}
 
 	return false;
-}
-
-void ScriptTextEditor::_set_drop_info_text(const Dictionary &p_info) const {
-	if (drag_info_label->is_visible() || !EDITOR_GET("text_editor/appearance/drag_and_drop_info/show_drag_and_drop_info")) {
-		return;
-	}
-
-	String text;
-	const String ctrl_name = keycode_get_string((Key)KeyModifierMask::CMD_OR_CTRL);
-	const String alt_name = keycode_get_string((Key)KeyModifierMask::ALT);
-	bool drop_as_uid = bool(EDITOR_GET("text_editor/behavior/files/drop_preload_resources_as_uid"));
-	String default_drop_option = drop_as_uid ? TTR("UID path") : TTR("file path");
-	String alternate_drop_option = drop_as_uid ? TTR("file path") : TTR("UID path");
-
-	const String type = p_info.get("type", "");
-
-	if (type == "files" || type == "files_and_dirs" || type == "resource") {
-		Array files = p_info.get("files", Array());
-		text = TPL(files.size(), TTR("Drop file path."), TTR("Drop file paths.")) +
-				"\n" + vformat(TPL(files.size(), TTR("Hold %s: Add const preload by %s."), TTR("Hold %s: Add const preloads by %s.")), ctrl_name, default_drop_option) +
-				"\n" + vformat(TPL(files.size(), TTR("Hold %s+Shift: Add const preload by %s."), TTR("Hold %s+Shift: Add const preloads by %s.")), ctrl_name, alternate_drop_option) +
-				"\n" + vformat(TPL(files.size(), TTR("Hold %s: Add @export var pointing to the resource."), TTR("Hold %s: Add @export vars pointing to the resources.")), alt_name);
-	} else if (type == "nodes") {
-		Array nodes = p_info["nodes"];
-		text = TPL(nodes.size(), TTR("Drop node path."), TTR("Drop node paths.")) +
-				"\n" + vformat(TPL(nodes.size(), TTR("Hold %s: Add @onready var pointing to the node path."), TTR("Hold %s: Add @onready vars pointing to the node paths.")), ctrl_name) +
-				"\n" + vformat(TPL(nodes.size(), TTR("Hold %s: Add @export var pointing to the node."), TTR("Hold %s: Add @export vars pointing to the nodes.")), alt_name);
-	} else if (type == "obj_property") {
-		text = TTR("Drop property path.");
-	}
-
-	if (!text.is_empty()) {
-		drag_info_label->show();
-		drag_info_label->set_text(text);
-		drag_info_label->set_anchors_and_offsets_preset(Control::PRESET_BOTTOM_RIGHT, Control::PRESET_MODE_MINSIZE, 20 * EDSCALE);
-	}
 }
 
 static Node *_find_script_node(Node *p_current_node, const Ref<Script> &script) {
@@ -2067,80 +1965,11 @@ static Node *_find_script_node(Node *p_current_node, const Ref<Script> &script) 
 	return nullptr;
 }
 
-static String _quote_drop_data(const String &str) {
-	// This function prepares a string for being "dropped" into the script editor.
-	// The string can be a resource path, node path or property name.
-
-	const bool using_single_quotes = EDITOR_GET("text_editor/completion/use_single_quotes");
-
-	String escaped = str.c_escape();
-
-	// If string is double quoted, there is no need to escape single quotes.
-	// We can revert the extra escaping added in c_escape().
-	if (!using_single_quotes) {
-		escaped = escaped.replace("\\'", "\'");
-	}
-
-	return escaped.quote(using_single_quotes ? "'" : "\"");
-}
-
-static String _get_dropped_resource_as_member(const Ref<Resource> &p_resource, bool p_create_field, bool p_allow_uid) {
-	String path = p_resource->get_path();
-	if (p_allow_uid) {
-		ResourceUID::ID id = ResourceLoader::get_resource_uid(path);
-		if (id != ResourceUID::INVALID_ID) {
-			path = ResourceUID::get_singleton()->id_to_text(id);
-		}
-	}
-	const bool is_script = p_resource->is_class(SNAME("Script"));
-
-	if (!p_create_field) {
-		return vformat("preload(%s)", _quote_drop_data(path));
-	}
-
-	String variable_name = p_resource->get_name();
-	if (variable_name.is_empty()) {
-		variable_name = p_resource->get_path().get_file().get_basename();
-	}
-
-	if (is_script) {
-		variable_name = variable_name.to_pascal_case().validate_unicode_identifier();
-	} else {
-		variable_name = variable_name.to_snake_case().to_upper().validate_unicode_identifier();
-	}
-	return vformat("const %s = preload(%s)", variable_name, _quote_drop_data(path));
-}
-
-String ScriptTextEditor::_get_dropped_resource_as_exported_member(const Ref<Resource> &p_resource, const Vector<ObjectID> &p_script_instance_obj_ids) {
-	String variable_name = p_resource->get_name();
-	if (variable_name.is_empty()) {
-		variable_name = p_resource->get_path().get_file().get_basename();
-	}
-
-	variable_name = variable_name.to_snake_case().validate_unicode_identifier();
-
-	StringName class_name = p_resource->get_class();
-	Ref<Script> resource_script = p_resource->get_script();
-
-	if (resource_script.is_valid()) {
-		StringName global_resource_script_name = resource_script->get_global_name();
-		if (!global_resource_script_name.is_empty()) {
-			class_name = global_resource_script_name;
-		}
-	}
-
-	for (ObjectID obj_id : p_script_instance_obj_ids) {
-		pending_dragged_exports.push_back(DraggedExport{ obj_id, variable_name, p_resource, class_name });
-	}
-
-	return vformat("@export var %s: %s", variable_name, class_name);
-}
-
 void ScriptTextEditor::drop_data_fw(const Point2 &p_point, const Variant &p_data, Control *p_from) {
 	Dictionary d = p_data;
 
 	CodeEdit *te = code_editor->get_text_editor();
-	Point2i pos = (p_point == Vector2(Math::INF, Math::INF)) ? Point2i(te->get_caret_line(0), te->get_caret_column(0)) : te->get_line_column_at_pos(p_point);
+	Point2i pos = (p_point == Vector2(Math::INF, Math::INF)) ? Point2i(te->get_caret_column(), te->get_caret_line()) : te->get_line_column_at_pos(p_point);
 	int drop_at_line = pos.y;
 	int drop_at_column = pos.x;
 	int selection_index = te->get_selection_at_line_column(drop_at_line, drop_at_column);
@@ -2155,10 +1984,6 @@ void ScriptTextEditor::drop_data_fw(const Point2 &p_point, const Variant &p_data
 
 	Node *scene_root = get_tree()->get_edited_scene_root();
 
-	const bool member_drop_modifier_pressed = Input::get_singleton()->is_key_pressed(Key::CMD_OR_CTRL);
-	const bool export_drop_modifier_pressed = Input::get_singleton()->is_key_pressed(Key::ALT);
-
-	const bool allow_uid = Input::get_singleton()->is_key_pressed(Key::SHIFT) != bool(EDITOR_GET("text_editor/behavior/files/drop_preload_resources_as_uid"));
 	const String &line = te->get_line(drop_at_line);
 
 	if (selection_index < 0) {
@@ -2166,7 +1991,6 @@ void ScriptTextEditor::drop_data_fw(const Point2 &p_point, const Variant &p_data
 	}
 
 	String text_to_drop;
-	bool add_new_line = false;
 
 	const String type = d.get("type", "");
 	if (type == "resource") {
@@ -2182,20 +2006,7 @@ void ScriptTextEditor::drop_data_fw(const Point2 &p_point, const Variant &p_data
 			return;
 		}
 
-		if (member_drop_modifier_pressed) {
-			if (resource->is_built_in()) {
-				String warning = TTR("Preloading internal resources is not supported.");
-				EditorToaster::get_singleton()->popup_str(warning, EditorToaster::SEVERITY_ERROR);
-			} else {
-				text_to_drop = _get_dropped_resource_as_member(resource, is_empty_line, allow_uid);
-			}
-		} else if (export_drop_modifier_pressed) {
-			Vector<ObjectID> obj_ids = _get_objects_for_export_assignment();
-			text_to_drop = _get_dropped_resource_as_exported_member(resource, obj_ids);
-
-		} else {
-			text_to_drop = _quote_drop_data(path);
-		}
+		text_to_drop = path.c_escape().quote();
 
 		if (is_empty_line) {
 			text_to_drop += "\n";
@@ -2207,23 +2018,7 @@ void ScriptTextEditor::drop_data_fw(const Point2 &p_point, const Variant &p_data
 		PackedStringArray parts;
 
 		for (const String &path : files) {
-			if ((member_drop_modifier_pressed || export_drop_modifier_pressed) && ResourceLoader::exists(path)) {
-				Ref<Resource> resource = ResourceLoader::load(path);
-				if (resource.is_null()) {
-					// Resource exists, but failed to load. We need only path and name, so we can use a dummy Resource instead.
-					resource.instantiate();
-					resource->set_path_cache(path);
-				}
-
-				if (member_drop_modifier_pressed) {
-					parts.append(_get_dropped_resource_as_member(resource, is_empty_line, allow_uid));
-				} else if (export_drop_modifier_pressed) {
-					Vector<ObjectID> obj_ids = _get_objects_for_export_assignment();
-					parts.append(_get_dropped_resource_as_exported_member(resource, obj_ids));
-				}
-			} else {
-				parts.append(_quote_drop_data(path));
-			}
+			parts.append(path.c_escape().quote());
 		}
 		String join_string;
 		if (is_empty_line) {
@@ -2259,104 +2054,18 @@ void ScriptTextEditor::drop_data_fw(const Point2 &p_point, const Variant &p_data
 			sn = scene_root;
 		}
 
-		Array nodes = d["nodes"];
-
-		if (member_drop_modifier_pressed) {
-			const bool use_type = EDITOR_GET("text_editor/completion/add_type_hints");
-			add_new_line = !is_empty_line && drop_at_column != 0;
-
-			for (int i = 0; i < nodes.size(); i++) {
-				NodePath np = nodes[i];
-				Node *node = get_node(np);
-				if (!node) {
-					continue;
-				}
-
-				bool is_unique = node->is_unique_name_in_owner() && (node->get_owner() == sn || node->get_owner() == sn->get_owner());
-				String path = is_unique ? String(node->get_name()) : String(sn->get_path_to(node));
-				for (const String &segment : path.split("/")) {
-					if (!segment.is_valid_unicode_identifier()) {
-						path = _quote_drop_data(path);
-						break;
-					}
-				}
-
-				String variable_name = String(node->get_name()).to_snake_case().validate_unicode_identifier();
-				if (use_type) {
-					StringName custom_class_name;
-					Ref<Script> node_script = node->get_script();
-					while (node_script.is_valid() && custom_class_name.is_empty()) {
-						custom_class_name = node_script->get_global_name();
-						node_script = node_script->get_base_script();
-					}
-					const StringName class_name = custom_class_name.is_empty() ? node->get_class_name() : custom_class_name;
-					text_to_drop += vformat("@onready var %s: %s = %c%s", variable_name, class_name, is_unique ? '%' : '$', path);
-				} else {
-					text_to_drop += vformat("@onready var %s = %c%s", variable_name, is_unique ? '%' : '$', path);
-				}
-				if (i < nodes.size() - 1) {
-					text_to_drop += "\n";
-				}
-			}
-
-			if (is_empty_line || drop_at_column == 0) {
-				text_to_drop += "\n";
-			}
-		} else if (export_drop_modifier_pressed) {
-			Vector<ObjectID> obj_ids = _get_objects_for_export_assignment();
-
-			for (int i = 0; i < nodes.size(); i++) {
-				NodePath np = nodes[i];
-				Node *node = get_node(np);
-				if (!node) {
-					continue;
-				}
-
-				String variable_name = String(node->get_name()).to_snake_case().validate_unicode_identifier();
-				StringName custom_class_name;
-				Ref<Script> node_script = node->get_script();
-				while (node_script.is_valid() && custom_class_name.is_empty()) {
-					custom_class_name = node_script->get_global_name();
-					node_script = node_script->get_base_script();
-				}
-				const StringName class_name = custom_class_name.is_empty() ? node->get_class_name() : custom_class_name;
-				text_to_drop += vformat("@export var %s: %s\n", variable_name, class_name);
-
-				for (ObjectID obj_id : obj_ids) {
-					pending_dragged_exports.push_back(DraggedExport{ obj_id, variable_name, node, class_name });
-				}
-			}
-		} else {
-			for (int i = 0; i < nodes.size(); i++) {
-				if (i > 0) {
-					text_to_drop += ", ";
-				}
-
-				NodePath np = nodes[i];
-				Node *node = get_node(np);
-				if (!node) {
-					continue;
-				}
-
-				bool is_unique = node->is_unique_name_in_owner() && (node->get_owner() == sn || node->get_owner() == sn->get_owner());
-				String path = is_unique ? String(node->get_name()) : String(sn->get_path_to(node));
-				for (const String &segment : path.split("/")) {
-					if (!segment.is_valid_ascii_identifier()) {
-						path = _quote_drop_data(path);
-						break;
-					}
-				}
-				text_to_drop += (is_unique ? "%" : "$") + path;
+		const Array nodes = d["nodes"];
+		PackedStringArray paths;
+		for (const Variant &node_path : nodes) {
+			if (Node *node = get_node_or_null(node_path)) {
+				paths.push_back(String(sn->get_path_to(node)).c_escape().quote());
 			}
 		}
+		text_to_drop = String(", ").join(paths);
 	}
 
 	if (type == "obj_property") {
-		bool add_literal = EDITOR_GET("text_editor/completion/add_node_path_literals");
-		text_to_drop = add_literal ? "^" : "";
-		// It is unclear whether properties may contain single or double quotes.
-		// Assume here that double-quotes may not exist. We are escaping single-quotes if necessary.
-		text_to_drop += _quote_drop_data(String(d["property"]));
+		text_to_drop = String(d["property"]).c_escape().quote();
 	}
 
 	if (text_to_drop.is_empty()) {
@@ -2372,116 +2081,10 @@ void ScriptTextEditor::drop_data_fw(const Point2 &p_point, const Variant &p_data
 	te->remove_secondary_carets();
 	te->deselect();
 	te->set_caret_line(drop_at_line);
-	if (add_new_line) {
-		te->set_caret_column(te->get_line(drop_at_line).length());
-		text_to_drop = "\n" + text_to_drop;
-	} else {
-		te->set_caret_column(drop_at_column);
-	}
+	te->set_caret_column(drop_at_column);
 	te->insert_text_at_caret(text_to_drop);
 	te->end_complex_operation();
 	te->grab_focus();
-
-	drag_info_label->hide();
-}
-
-Vector<ObjectID> ScriptTextEditor::_get_objects_for_export_assignment() const {
-	Vector<ObjectID> objects;
-	Node *scene_root = get_tree()->get_edited_scene_root();
-	Ref<Script> script = edited_res;
-	bool assign_export_variables = scene_root && ClassDB::is_parent_class(script->get_instance_base_type(), "Node");
-
-	if (!assign_export_variables) {
-		return objects;
-	}
-
-	EditorInspector *inspector = EditorInterface::get_singleton()->get_inspector();
-	if (inspector) {
-		Object *edited_object = inspector->get_edited_object();
-		Node *node_edit = Object::cast_to<Node>(edited_object);
-		MultiNodeEdit *multi_node_edit = Object::cast_to<MultiNodeEdit>(edited_object);
-
-		if (node_edit != nullptr) {
-			if (node_edit->get_script() == script) {
-				objects.push_back(node_edit->get_instance_id());
-			}
-		} else if (multi_node_edit != nullptr) {
-			Node *es = EditorNode::get_singleton()->get_edited_scene();
-			for (int i = 0; i < multi_node_edit->get_node_count(); i++) {
-				NodePath np = multi_node_edit->get_node(i);
-				Node *node = es->get_node(np);
-				if (node->get_script() == script) {
-					objects.push_back(node->get_instance_id());
-				}
-			}
-		}
-	}
-
-	// In case there is no current editor selection/editor selection does not contain this script,
-	// it often still makes sense to try to assign the export variable,
-	// so we default to the first node with the script we find in the scene.
-	if (objects.is_empty()) {
-		Node *sn = _find_script_node(scene_root, script);
-		if (sn) {
-			objects.push_back(sn->get_instance_id());
-		}
-	}
-
-	return objects;
-}
-
-void ScriptTextEditor::_assign_dragged_export_variables() {
-	ERR_FAIL_COND(pending_dragged_exports.is_empty());
-
-	bool export_variable_set = false;
-
-	for (int i = pending_dragged_exports.size() - 1; i >= 0; i--) {
-		const DraggedExport &dragged_export = pending_dragged_exports[i];
-		Object *obj = ObjectDB::get_instance(dragged_export.obj_id);
-		if (!obj) {
-			WARN_PRINT("Object not found, can't assign export variable.");
-			pending_dragged_exports.remove_at(i);
-			continue;
-		}
-
-		ScriptInstance *si = obj->get_script_instance();
-		if (!si) {
-			WARN_PRINT("Script on " + obj->to_string() + " does not exist anymore, can't assign export variable.");
-			pending_dragged_exports.remove_at(i);
-			continue;
-		}
-
-		bool script_has_errors = false;
-		String scr_path = si->get_script()->get_path();
-
-		for (const EditorLanguage::ScriptError &error : errors) {
-			if (error.path == scr_path) {
-				script_has_errors = true;
-				break;
-			}
-		}
-
-		if (!script_has_errors) {
-			bool success = false;
-			List<PropertyInfo> properties;
-			si->get_property_list(&properties);
-			for (const PropertyInfo &pi : properties) {
-				if (pi.name == dragged_export.variable_name && pi.hint_string == dragged_export.class_name) {
-					success = si->set(dragged_export.variable_name, dragged_export.value);
-					break;
-				}
-			}
-
-			if (success) {
-				export_variable_set = true;
-			}
-			pending_dragged_exports.remove_at(i);
-		}
-	}
-
-	if (export_variable_set) {
-		EditorInterface::get_singleton()->mark_scene_as_unsaved();
-	}
 }
 
 void ScriptTextEditor::_text_edit_gui_input(const Ref<InputEvent> &p_ev) {
@@ -2767,22 +2370,7 @@ ScriptTextEditor::ScriptTextEditor() {
 	errors_panel->set_focus_mode(FOCUS_CLICK);
 	errors_panel->hide();
 
-	drag_info_label = memnew(Label);
-	drag_info_label->set_anchors_preset(Control::PRESET_BOTTOM_RIGHT);
-	drag_info_label->set_focus_mode(FOCUS_ACCESSIBILITY);
-	drag_info_label->add_theme_constant_override("line_spacing", 0);
-
-	Ref<StyleBoxFlat> drag_info_sb;
-	drag_info_sb.instantiate();
-	drag_info_sb->set_border_width_all(2 * EDSCALE);
-	drag_info_sb->set_corner_radius_all(5 * EDSCALE);
-	drag_info_sb->set_corner_detail(5);
-	drag_info_sb->set_expand_margin_all(5);
-	drag_info_label->add_theme_style_override(CoreStringName(normal), drag_info_sb);
-
 	code_editor->get_text_editor()->connect(SceneStringName(mouse_exited), callable_mp(this, &ScriptTextEditor::_on_mouse_exited));
-	code_editor->get_text_editor()->add_child(drag_info_label);
-	drag_info_label->hide();
 
 	inline_color_popup = memnew(PopupPanel);
 	add_child(inline_color_popup);

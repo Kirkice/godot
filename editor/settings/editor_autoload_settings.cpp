@@ -32,6 +32,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/core_constants.h"
+#include "core/io/dir_access.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
 #include "core/object/callable_mp.h"
@@ -39,8 +40,10 @@
 #include "editor/docks/filesystem_dock.h"
 #include "editor/editor_node.h"
 #include "editor/editor_undo_redo_manager.h"
+#include "editor/file_system/editor_file_system.h"
 #include "editor/gui/editor_file_dialog.h"
 #include "editor/gui/editor_validation_panel.h"
+#include "editor/plugins/rust_editor_plugin.h"
 #include "editor/scene/scene_create_dialog.h"
 #include "editor/settings/project_settings_editor.h"
 #include "editor/themes/editor_scale.h"
@@ -361,13 +364,69 @@ Node *EditorAutoloadSettings::_create_autoload(const String &p_path) {
 	return n;
 }
 void EditorAutoloadSettings::_create_script_autoload() {
+	if (ScriptServer::get_language_count() == 0) {
+		RustEditorPlugin::open_script_dialog(nullptr, "Node", true);
+		return;
+	}
 	if (!script_create_dialog) {
 		script_create_dialog = memnew(ScriptCreateDialog);
 		add_child(script_create_dialog);
 		script_create_dialog->connect("script_created", callable_mp(this, &EditorAutoloadSettings::_script_created));
 	}
-	script_create_dialog->config("Node", "res://new_autoload_script.gd", false, false);
+	script_create_dialog->config("Node", "res://new_autoload_script", false, false);
 	script_create_dialog->popup_centered();
+}
+
+static String rust_autoload_path(const String &p_name) {
+	return "res://autoload_" + p_name.to_snake_case() + ".tscn";
+}
+
+String EditorAutoloadSettings::validate_rust_autoload(const String &p_name, const String &p_class) {
+	String error;
+	if (!_autoload_name_is_valid(p_name, &error)) {
+		return error;
+	}
+	if (p_name == p_class) {
+		return TTR("The Autoload name must differ from the Rust class name.");
+	}
+	if (ProjectSettings::get_singleton()->has_autoload(p_name)) {
+		return vformat(TTR("Autoload '%s' already exists."), p_name);
+	}
+	const String scene_path = rust_autoload_path(p_name);
+	if (FileAccess::exists(scene_path) || DirAccess::dir_exists_absolute(scene_path) || DirAccess::create(DirAccess::ACCESS_RESOURCES)->is_link(scene_path)) {
+		return vformat(TTR("Cannot overwrite an existing Autoload scene: %s"), scene_path);
+	}
+	return {};
+}
+
+String EditorAutoloadSettings::register_rust_autoload(const String &p_name, const String &p_class) {
+	// Re-check after Cargo finishes: the user may have added another Autoload meanwhile.
+	const String conflict = validate_rust_autoload(p_name, p_class);
+	if (!conflict.is_empty()) {
+		return conflict;
+	}
+
+	Node *root = Object::cast_to<Node>(ClassDB::instantiate(p_class));
+	if (!root) {
+		return vformat(TTR("Cannot instantiate Rust node %s."), p_class);
+	}
+	root->set_name(p_name);
+	Ref<PackedScene> scene;
+	scene.instantiate();
+	Error err = scene->pack(root);
+	memdelete(root);
+	const String scene_path = rust_autoload_path(p_name);
+	if (err == OK) {
+		err = ResourceSaver::save(scene, scene_path);
+	}
+	if (err != OK) {
+		return vformat(TTR("Cannot save Autoload scene %s: %s"), scene_path, error_names[err]);
+	}
+	EditorFileSystem::get_singleton()->update_file(scene_path);
+	if (!autoload_add(p_name, scene_path, true)) {
+		return vformat(TTR("Failed to register Autoload scene %s."), scene_path);
+	}
+	return {};
 }
 
 void EditorAutoloadSettings::_create_scene_autoload() {
@@ -889,12 +948,12 @@ EditorAutoloadSettings::EditorAutoloadSettings() {
 	scene_file_dialog->connect("file_selected", callable_mp(this, &EditorAutoloadSettings::_scene_file_selected));
 
 	browse_button = memnew(Button);
-	browse_button->set_text(TTRC("Select Script/Scene"));
+	browse_button->set_text(ScriptServer::get_language_count() == 0 ? TTRC("Select Scene") : TTRC("Select Script/Scene"));
 	hbc->add_child(browse_button);
 	browse_button->connect(SceneStringName(pressed), callable_mp(autoload_file_dialog, &FileDialog::popup_file_dialog));
 
 	create_script_autoload = memnew(Button);
-	create_script_autoload->set_text(TTRC("Create Script"));
+	create_script_autoload->set_text(ScriptServer::get_language_count() == 0 ? TTRC("Create Rust Autoload...") : TTRC("Create Script"));
 	hbc->add_child(create_script_autoload);
 	create_script_autoload->connect(SceneStringName(pressed), callable_mp(this, &EditorAutoloadSettings::_create_script_autoload));
 

@@ -64,7 +64,6 @@
 
 #ifdef TOOLS_ENABLED
 #include "core/extension/gdextension_manager.h"
-#include "editor/file_system/editor_paths.h"
 #endif
 
 ///////////////////////////
@@ -753,24 +752,6 @@ Error GDScript::reload(bool p_keep_state) {
 
 		ERR_FAIL_V_MSG(ERR_ALREADY_IN_USE, "Cannot reload script while instances exist.");
 	}
-
-	String basedir = path;
-
-	if (basedir.is_empty()) {
-		basedir = get_path();
-	}
-
-	if (!basedir.is_empty()) {
-		basedir = basedir.get_base_dir();
-	}
-
-	// Loading a template, don't parse.
-#ifdef TOOLS_ENABLED
-	if (EditorPaths::get_singleton() && basedir.begins_with(EditorPaths::get_singleton()->get_project_script_templates_dir())) {
-		reloading = false;
-		return OK;
-	}
-#endif
 
 	{
 		String source_path = path;

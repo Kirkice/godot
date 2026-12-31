@@ -4,8 +4,7 @@
 		A captured backtrace of a specific script language.
 	</brief_description>
 	<description>
-		[ScriptBacktrace] holds an already captured backtrace of a specific script language, such as GDScript or C#, which are captured using [method Engine.capture_script_backtraces].
-		See [member ProjectSettings.debug/settings/gdscript/always_track_call_stacks] and [member ProjectSettings.debug/settings/gdscript/always_track_local_variables] for ways of controlling the contents of this class.
+		[ScriptBacktrace] holds a backtrace of a registered script language captured using [method Engine.capture_script_backtraces]. The available stack frames and variables depend on the language and build.
 	</description>
 	<tutorials>
 	</tutorials>

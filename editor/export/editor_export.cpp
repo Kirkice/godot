@@ -101,7 +101,10 @@ void EditorExport::_save() {
 
 		config->set_value(section, "encrypt_pck", preset->get_enc_pck());
 		config->set_value(section, "encrypt_directory", preset->get_enc_directory());
-		config->set_value(section, "script_export_mode", preset->get_script_export_mode());
+		// Preserve non-default values in existing presets without adding a script mode to Rust projects.
+		if (preset->get_script_export_mode() != EditorExportPreset::MODE_SCRIPT_BINARY_TOKENS_COMPRESSED) {
+			config->set_value(section, "script_export_mode", preset->get_script_export_mode());
+		}
 		credentials->set_value(section, "script_encryption_key", preset->get_script_encryption_key());
 
 		String option_section = "preset." + itos(i) + ".options";

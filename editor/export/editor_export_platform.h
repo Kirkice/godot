@@ -158,7 +158,7 @@ private:
 		Vector<uint8_t> uids;
 	};
 
-	static FilteredCache _get_filtered_cache(const HashSet<String> &p_paths);
+	static FilteredCache _get_filtered_cache(const HashSet<String> &p_paths, bool p_managed_rust);
 
 	struct FileExportCache {
 		uint64_t source_modified_time = 0;
@@ -176,6 +176,17 @@ private:
 	String _export_customize(const String &p_path, LocalVector<Ref<EditorExportPlugin>> &customize_resources_plugins, LocalVector<Ref<EditorExportPlugin>> &customize_scenes_plugins, HashMap<String, FileExportCache> &export_cache, const String &export_base_path, bool p_force_save);
 
 protected:
+	// A successful native build is valid only for the enclosing full export.
+	struct RustExport {
+		EditorExportPlatform &platform;
+		String library;
+
+		explicit RustExport(EditorExportPlatform &p_platform) : platform(p_platform) {}
+		Error prepare(const Ref<EditorExportPreset> &p_preset, bool p_debug);
+		~RustExport();
+	};
+	const RustExport *rust_export = nullptr;
+
 	struct ExportNotifier {
 		bool enabled = true;
 

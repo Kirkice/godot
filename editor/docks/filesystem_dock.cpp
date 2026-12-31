@@ -58,6 +58,7 @@
 #include "editor/inspector/editor_resource_preview.h"
 #include "editor/inspector/editor_resource_tooltip_plugins.h"
 #include "editor/plugins/editor_resource_conversion_plugin.h"
+#include "editor/plugins/rust_editor_plugin.h"
 #include "editor/run/editor_run_bar.h"
 #include "editor/scene/editor_scene_tabs.h"
 #include "editor/scene/scene_create_dialog.h"
@@ -2734,11 +2735,15 @@ void FileSystemDock::_file_option(int p_option, const Vector<String> &p_selected
 		} break;
 
 		case FILE_MENU_NEW_SCRIPT: {
+			if (ScriptServer::get_language_count() == 0) {
+				RustEditorPlugin::open_script_dialog();
+				break;
+			}
 			String fpath = current_path;
 			if (!fpath.ends_with("/")) {
 				fpath = fpath.get_base_dir();
 			}
-			make_script_dialog->config("Node", fpath.path_join("new_script.gd"), false, false);
+			make_script_dialog->config("Node", fpath.path_join("new_script"), false, false);
 			make_script_dialog->popup_centered();
 		} break;
 
@@ -2892,8 +2897,12 @@ void FileSystemDock::_resource_created() {
 		make_shader_dialog->popup_centered();
 		return;
 	} else if (ClassDB::is_parent_class(type_name, "Script")) {
-		make_script_dialog->config("Node", fpath.path_join("new_script"), false, false);
-		make_script_dialog->popup_centered();
+		if (ScriptServer::get_language_count() == 0) {
+			RustEditorPlugin::open_script_dialog();
+		} else {
+			make_script_dialog->config("Node", fpath.path_join("new_script"), false, false);
+			make_script_dialog->popup_centered();
+		}
 		return;
 	}
 
@@ -3778,7 +3787,8 @@ void FileSystemDock::_add_create_options(PopupMenu *p_popup, const String &p_bas
 	p_popup->set_item_shortcut(-1, ED_GET_SHORTCUT("filesystem_dock/new_folder"));
 	p_popup->add_icon_item(get_editor_theme_icon(SNAME("PackedScene")), prefix_new ? TTRC("New Scene...") : TTRC("Scene..."), FILE_MENU_NEW_SCENE);
 	p_popup->set_item_shortcut(-1, ED_GET_SHORTCUT("filesystem_dock/new_scene"));
-	p_popup->add_icon_item(get_editor_theme_icon(SNAME("Script")), prefix_new ? TTRC("New Script...") : TTRC("Script..."), FILE_MENU_NEW_SCRIPT);
+	const char *script_label = ScriptServer::get_language_count() == 0 ? (prefix_new ? TTRC("New Rust Script...") : TTRC("Rust Script...")) : (prefix_new ? TTRC("New Script...") : TTRC("Script..."));
+	p_popup->add_icon_item(get_editor_theme_icon(SNAME("Script")), script_label, FILE_MENU_NEW_SCRIPT);
 	p_popup->set_item_shortcut(-1, ED_GET_SHORTCUT("filesystem_dock/new_script"));
 	p_popup->add_icon_item(get_editor_theme_icon(SNAME("Object")), prefix_new ? TTRC("New Resource...") : TTRC("Resource..."), FILE_MENU_NEW_RESOURCE);
 	p_popup->set_item_shortcut(-1, ED_GET_SHORTCUT("filesystem_dock/new_resource"));
@@ -4551,7 +4561,7 @@ FileSystemDock::FileSystemDock() {
 	ED_SHORTCUT("filesystem_dock/delete", TTRC("Delete"), Key::KEY_DELETE);
 	ED_SHORTCUT("filesystem_dock/new_folder", TTRC("New Folder..."), Key::NONE);
 	ED_SHORTCUT("filesystem_dock/new_scene", TTRC("New Scene..."), Key::NONE);
-	ED_SHORTCUT("filesystem_dock/new_script", TTRC("New Script..."), Key::NONE);
+	ED_SHORTCUT("filesystem_dock/new_script", ScriptServer::get_language_count() == 0 ? TTRC("New Rust Script...") : TTRC("New Script..."), Key::NONE);
 	ED_SHORTCUT("filesystem_dock/new_resource", TTRC("New Resource..."), Key::NONE);
 	ED_SHORTCUT("filesystem_dock/new_textfile", TTRC("New TextFile..."), Key::NONE);
 	ED_SHORTCUT("filesystem_dock/rename", TTRC("Rename..."), Key::F2);

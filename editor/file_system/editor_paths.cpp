@@ -104,7 +104,7 @@ String EditorPaths::get_text_editor_themes_dir() const {
 }
 
 String EditorPaths::get_script_templates_dir() const {
-	return get_config_dir().path_join(script_templates_folder);
+	return get_config_dir().path_join("script_templates");
 }
 
 String EditorPaths::get_project_script_templates_dir() const {
@@ -230,9 +230,6 @@ EditorPaths::EditorPaths() {
 
 		if (!dir->dir_exists(text_editor_themes_folder)) {
 			dir->make_dir(text_editor_themes_folder);
-		}
-		if (!dir->dir_exists(script_templates_folder)) {
-			dir->make_dir(script_templates_folder);
 		}
 		if (!dir->dir_exists(feature_profiles_folder)) {
 			dir->make_dir(feature_profiles_folder);

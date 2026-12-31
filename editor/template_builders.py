@@ -45,18 +45,12 @@ def parse_template(inherits, source, delimiter):
 
 
 def make_templates(target, source, env):
-    delimiter = "#"  # GDScript single line comment delimiter by default.
-    if source:
-        ext = os.path.splitext(str(source[0]))[1]
-        if ext == ".cs":
-            delimiter = "//"
-
     parsed_templates = []
 
     for filepath in source:
         filepath = str(filepath)
         node_name = os.path.basename(os.path.dirname(filepath))
-        parsed_templates.append(parse_template(node_name, filepath, delimiter))
+        parsed_templates.append(parse_template(node_name, filepath, "//"))
 
     parsed_template_string = "\n\t".join(parsed_templates)
 

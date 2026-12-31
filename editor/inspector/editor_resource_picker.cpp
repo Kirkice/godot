@@ -1572,7 +1572,7 @@ void EditorScriptPicker::set_create_options(Object *p_menu_node) {
 	}
 
 	if (!(script_owner && script_owner->has_meta(SceneStringName(_custom_type_script)))) {
-		menu_node->add_icon_item(get_editor_theme_icon(SNAME("ScriptCreate")), TTR("New Script..."), OBJ_MENU_NEW_SCRIPT);
+		menu_node->add_icon_item(get_editor_theme_icon(SNAME("ScriptCreate")), ScriptServer::get_language_count() == 0 ? TTR("Attach Rust Script...") : TTR("New Script..."), OBJ_MENU_NEW_SCRIPT);
 	}
 
 	if (script_owner) {

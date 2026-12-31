@@ -53,6 +53,7 @@
 #include "editor/gui/editor_quick_open_dialog.h"
 #include "editor/inspector/editor_context_menu_plugin.h"
 #include "editor/inspector/multi_node_edit.h"
+#include "editor/plugins/rust_editor_plugin.h"
 #include "editor/scene/3d/node_3d_editor_plugin.h"
 #include "editor/scene/3d/node_3d_editor_viewport.h"
 #include "editor/scene/canvas_item_editor_plugin.h"
@@ -4561,11 +4562,6 @@ void SceneTreeDock::_focus_node() {
 }
 
 void SceneTreeDock::attach_script_to_selected(bool p_extend) {
-	if (ScriptServer::get_language_count() == 0) {
-		EditorNode::get_singleton()->show_warning(TTR("Cannot attach a script: there are no languages registered.\nThis is probably because this editor was built with all language modules disabled."));
-		return;
-	}
-
 	if (!profile_allow_script_editing) {
 		return;
 	}
@@ -4578,6 +4574,13 @@ void SceneTreeDock::attach_script_to_selected(bool p_extend) {
 	Node *selected = scene_tree->get_selected();
 	if (!selected) {
 		selected = selection.front()->get();
+	}
+
+	if (ScriptServer::get_language_count() == 0) {
+		if (profile_allow_editing && !p_extend) {
+			RustEditorPlugin::open_script_dialog(selected);
+		}
+		return;
 	}
 
 	Ref<Script> existing = selected->get_script();
@@ -5280,7 +5283,7 @@ SceneTreeDock::SceneTreeDock(Node *p_scene_root, EditorSelection *p_editor_selec
 	ED_SHORTCUT("scene_tree/paste_node_as_sibling", TTRC("Paste as Sibling"), KeyModifierMask::CMD_OR_CTRL | KeyModifierMask::SHIFT | Key::V);
 	ED_SHORTCUT("scene_tree/paste_node_as_replacement", TTRC("Paste as Replacement"), KeyModifierMask::ALT | Key::V);
 	ED_SHORTCUT("scene_tree/change_node_type", TTRC("Change Type..."));
-	ED_SHORTCUT("scene_tree/attach_script", TTRC("Attach Script..."));
+	ED_SHORTCUT("scene_tree/attach_script", ScriptServer::get_language_count() == 0 ? TTRC("Attach Rust Script...") : TTRC("Attach Script..."));
 	ED_SHORTCUT("scene_tree/extend_script", TTRC("Extend Script..."));
 	ED_SHORTCUT("scene_tree/detach_script", TTRC("Detach Script"));
 	ED_SHORTCUT("scene_tree/move_up", TTRC("Move Up"), KeyModifierMask::CMD_OR_CTRL | Key::UP);
@@ -5329,7 +5332,7 @@ SceneTreeDock::SceneTreeDock(Node *p_scene_root, EditorSelection *p_editor_selec
 	button_create_script = memnew(Button);
 	button_create_script->set_theme_type_variation("FlatMenuButton");
 	button_create_script->connect(SceneStringName(pressed), callable_mp(this, &SceneTreeDock::_tool_selected).bind(TOOL_ATTACH_SCRIPT, false));
-	button_create_script->set_tooltip_text(TTRC("Attach a new or existing script to the selected node."));
+	button_create_script->set_tooltip_text(ScriptServer::get_language_count() == 0 ? TTRC("Attach a Rust class or open the selected Rust node's source.") : TTRC("Attach a new or existing script to the selected node."));
 	button_create_script->set_shortcut(ED_GET_SHORTCUT("scene_tree/attach_script"));
 	filter_hbc->add_child(button_create_script);
 	button_create_script->hide();

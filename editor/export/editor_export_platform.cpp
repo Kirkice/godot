@@ -31,6 +31,7 @@
 #include "editor_export_platform.h"
 #include "editor_export_platform.compat.inc"
 
+#include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/crypto/crypto_core.h"
 #include "core/extension/gdextension.h"
@@ -56,6 +57,8 @@
 #include "editor/export/editor_export_plugin.h"
 #include "editor/file_system/editor_file_system.h"
 #include "editor/file_system/editor_paths.h"
+#include "editor/plugins/rust_editor_plugin.h"
+#include "editor/plugins/rust_project.h"
 #include "editor/script/script_editor_plugin.h"
 #include "editor/settings/editor_settings.h"
 #include "editor/themes/editor_scale.h"
@@ -799,6 +802,42 @@ HashSet<String> EditorExportPlatform::get_features(const Ref<EditorExportPreset>
 	return result;
 }
 
+Error EditorExportPlatform::RustExport::prepare(const Ref<EditorExportPreset> &p_preset, bool p_debug) {
+	if (!RustProject::is_managed()) {
+		return OK;
+	}
+	if (platform.rust_export) {
+		platform.add_message(EXPORT_MESSAGE_ERROR, TTR("Rust"), TTR("A Rust export is already in progress."));
+		return ERR_BUSY;
+	}
+
+	const String host = OS::get_singleton()->get_name();
+	const String arch = Engine::get_singleton()->get_architecture_name();
+	if (platform.get_os_name() != host || String(p_preset->get("binary_format/architecture")) != arch) {
+		platform.add_message(EXPORT_MESSAGE_ERROR, TTR("Rust"), vformat(TTR("Native Rust export requires a matching host and preset. Select %s (%s)."), host, arch));
+		return ERR_UNAVAILABLE;
+	}
+
+	String error = RustProject::validate_export(p_debug);
+	if (error.is_empty()) {
+		RustEditorPlugin *rust = RustEditorPlugin::get_singleton();
+		error = rust ? rust->build_for_export(p_debug) : TTR("Rust integration is unavailable. Check recovery mode.");
+	}
+	if (!error.is_empty()) {
+		platform.add_message(EXPORT_MESSAGE_ERROR, TTR("Rust"), error);
+		return FAILED;
+	}
+	library = RustProject::artifact_path(p_debug);
+	platform.rust_export = this;
+	return OK;
+}
+
+EditorExportPlatform::RustExport::~RustExport() {
+	if (platform.rust_export == this) {
+		platform.rust_export = nullptr;
+	}
+}
+
 EditorExportPlatform::ExportNotifier::ExportNotifier(EditorExportPlatform &p_platform, const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags, bool p_enabled) {
 	enabled = p_enabled;
 	if (!enabled) {
@@ -1303,6 +1342,22 @@ Error EditorExportPlatform::_export_project_files(const Ref<EditorExportPreset> 
 }
 
 Error EditorExportPlatform::export_project_files(const Ref<EditorExportPreset> &p_preset, bool p_debug, SaveFileFunction p_save_func, RemoveFileFunction p_remove_func, void *p_udata, SaveSharedObjectFunction p_so_func) {
+	const bool managed_rust = rust_export || RustProject::is_managed();
+	if (managed_rust && !rust_export) {
+		// PCK/ZIP data-only exports use the native library from a matching full export.
+		const bool data_only = (p_so_func == _pack_add_shared_object && !static_cast<PackData *>(p_udata)->so_files) ||
+				(p_so_func == _zip_add_shared_object && !static_cast<ZipData *>(p_udata)->so_files);
+		if (!data_only || get_os_name() != OS::get_singleton()->get_name()) {
+			add_message(EXPORT_MESSAGE_ERROR, TTR("Rust"), TTR("This export cannot provide a matching Rust library. Use a native desktop export preset."));
+			return ERR_UNAVAILABLE;
+		}
+		const String error = RustProject::validate_export(p_debug);
+		if (!error.is_empty()) {
+			add_message(EXPORT_MESSAGE_ERROR, TTR("Rust"), error);
+			return FAILED;
+		}
+	}
+
 	//figure out paths of files that will be exported
 	HashSet<String> paths;
 	Vector<String> path_remaps;
@@ -1358,6 +1413,16 @@ Error EditorExportPlatform::export_project_files(const Ref<EditorExportPreset> &
 
 	// Ignore import files, since these are automatically added to the jar later with the resources
 	_edit_filter_list(paths, String("*.import"), true);
+
+	if (managed_rust) {
+		// Rust classes in scenes aren't file dependencies. Even selected-scene exports
+		// need a descriptor; never pass the editor descriptor to the generic exporter.
+		paths.insert(RustProject::EXTENSION);
+		if (rust_export) {
+			ERR_FAIL_NULL_V(p_so_func, ERR_UNAVAILABLE);
+			RETURN_IF_ERROR(p_so_func(p_preset, p_udata, SharedObject(rust_export->library, { get_os_name().to_lower(), Engine::get_singleton()->get_architecture_name() }, String())));
+		}
+	}
 
 	EditorExportSaveProxy save_proxy(p_save_func, p_remove_func != nullptr);
 
@@ -1480,6 +1545,17 @@ Error EditorExportPlatform::export_project_files(const Ref<EditorExportPreset> &
 	for (const String &path : paths) {
 		save_info.source_path = path;
 		save_info.file_index++;
+
+		if (managed_rust) {
+			if (path == RustProject::EXTENSION) {
+				save_info.path = path;
+				RETURN_IF_ERROR(save_proxy.save_file(p_preset, p_udata, save_info, RustProject::export_config().to_utf8_buffer()));
+				continue;
+			}
+			if (path.begins_with("res://rust/") || path.begins_with("res://rust_bin/") || path.begins_with("res://.godot/rust/")) {
+				continue;
+			}
+		}
 
 		String type = ResourceLoader::get_resource_type(path);
 
@@ -1763,9 +1839,15 @@ Error EditorExportPlatform::export_project_files(const Ref<EditorExportPreset> &
 		}
 	}
 
-	const FilteredCache filtered_cache = _get_filtered_cache(paths);
-
+	const FilteredCache filtered_cache = _get_filtered_cache(paths, managed_rust);
 	Vector<String> forced_export = get_forced_export_files(p_preset);
+	if (managed_rust) {
+		// A clean checkout may have neither an editor DLL nor an extension list yet.
+		const String list_path = GDExtension::get_extension_list_config_file();
+		if (!forced_export.has(list_path)) {
+			forced_export.push_back(list_path);
+		}
+	}
 	for (const String &file : forced_export) {
 		Vector<uint8_t> array;
 
@@ -1837,7 +1919,7 @@ Error EditorExportPlatform::export_project_files(const Ref<EditorExportPreset> &
 
 // Used by the main export function to filter excluded global classes, extensions
 // and UIDs based on excluded resources configured in the export preset.
-EditorExportPlatform::FilteredCache EditorExportPlatform::_get_filtered_cache(const HashSet<String> &p_paths) {
+EditorExportPlatform::FilteredCache EditorExportPlatform::_get_filtered_cache(const HashSet<String> &p_paths, bool p_managed_rust) {
 	FilteredCache result;
 
 	HashSet<String> extension_list_lines;
@@ -1870,7 +1952,7 @@ EditorExportPlatform::FilteredCache EditorExportPlatform::_get_filtered_cache(co
 	uid_entries.reserve(p_paths.size());
 
 	for (const String &path : p_paths) {
-		if (extension_list_lines.has(path)) {
+		if (extension_list_lines.has(path) || (p_managed_rust && path == RustProject::EXTENSION)) {
 			extension_lines.push_back(path);
 		}
 		if (class_by_path.has(path)) {

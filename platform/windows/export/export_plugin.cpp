@@ -224,6 +224,9 @@ Error EditorExportPlatformWindows::export_project(const Ref<EditorExportPreset> 
 		}
 	}
 
+	RustExport rust(*this);
+	RETURN_IF_ERROR(rust.prepare(p_preset, p_debug));
+
 	bool export_as_zip = p_path.ends_with("zip");
 	bool embedded = p_preset->get("binary_format/embed_pck");
 

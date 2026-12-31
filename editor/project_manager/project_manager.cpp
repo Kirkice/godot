@@ -81,7 +81,7 @@
 #include "servers/physics_3d/physics_server_3d.h"
 #endif // PHYSICS_3D_DISABLED
 
-#include "modules/modules_enabled.gen.h" // For gdscript, mono. (For editor help highlighter).
+#include "modules/modules_enabled.gen.h" // For the Mono editor help highlighter.
 
 constexpr int GODOT4_CONFIG_VERSION = 5;
 
@@ -331,7 +331,7 @@ void ProjectManager::_update_theme(bool p_skip_creation) {
 		}
 	}
 
-#if defined(MODULE_GDSCRIPT_ENABLED) || defined(MODULE_MONO_ENABLED)
+#ifdef MODULE_MONO_ENABLED
 	EditorHelpHighlighter::get_singleton()->clear_cache();
 #endif
 
@@ -1515,7 +1515,7 @@ ProjectManager::ProjectManager() {
 		OS::get_singleton()->set_low_processor_usage_mode(true);
 	}
 
-#if defined(MODULE_GDSCRIPT_ENABLED) || defined(MODULE_MONO_ENABLED)
+#ifdef MODULE_MONO_ENABLED
 	EditorHelpHighlighter::create_singleton();
 #endif
 
@@ -2126,7 +2126,7 @@ ProjectManager::~ProjectManager() {
 
 	EditorHelp::cleanup_doc();
 
-#if defined(MODULE_GDSCRIPT_ENABLED) || defined(MODULE_MONO_ENABLED)
+#ifdef MODULE_MONO_ENABLED
 	EditorHelpHighlighter::free_singleton();
 #endif
 

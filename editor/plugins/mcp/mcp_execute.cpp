@@ -33,14 +33,14 @@
 #include "core/crypto/crypto_core.h"
 #include "core/io/json.h"
 #include "core/object/callable_mp.h"
-#include "core/object/class_db.h"
-#include "core/object/script_language.h"
 #include "core/os/thread.h"
 #include "core/os/time.h"
 #include "core/string/print_string.h"
 #include "editor/editor_interface.h"
 #include "editor/editor_node.h"
 #include "editor/gui/editor_title_bar.h"
+#include "editor/plugins/rust_editor_plugin.h"
+#include "editor/plugins/rust_project.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/button.h"
@@ -49,7 +49,7 @@
 #include "scene/gui/text_edit.h"
 
 namespace {
-// Install handlers only during synchronous compilation and execution, never while waiting for approval.
+// Capture only the synchronous call, not unrelated editor output while Cargo is running.
 struct ScriptOutput {
 	String output;
 	String error;
@@ -73,9 +73,6 @@ struct ScriptOutput {
 		String &message = static_cast<ScriptOutput *>(p_data)->error;
 		if (message.is_empty()) {
 			message = String::utf8(p_message && *p_message ? p_message : p_error);
-			if (p_type == ERR_HANDLER_SCRIPT && p_line > 3) {
-				message = vformat("Line %d: %s", p_line - 3, message);
-			}
 		}
 	}
 
@@ -94,35 +91,11 @@ struct ScriptOutput {
 	}
 };
 
-Dictionary run_code(const String &p_code, String &r_error) {
-	if (!ClassDB::can_instantiate("GDScript")) {
-		r_error = "GDScript is unavailable in this editor build.";
-		return {};
-	}
+Dictionary run_code(const String &p_artifact, String &r_error) {
 	ScriptOutput log;
-	Ref<Script> script = Object::cast_to<Script>(ClassDB::instantiate("GDScript"));
-	const String indent = p_code.contains("\n\t") ? "\t" : "    ";
-	script->set_source_code("@tool\nextends RefCounted\nfunc run(root):\n" + p_code.indent(indent) + "\n");
-	if (script->reload() != OK || !log.error.is_empty()) {
-		r_error = log.error.is_empty() ? String("GDScript compilation failed.") : log.error;
-		return {};
-	}
-	Ref<RefCounted> runner;
-	runner.instantiate();
-	runner->set_script(script);
-	const Variant root = EditorInterface::get_singleton()->get_edited_scene_root();
-	const Variant *args[] = { &root };
-	Callable::CallError error;
-	const Variant value = runner->callp(SNAME("run"), args, 1, error);
-	if (error.error != Callable::CallError::CALL_OK) {
-		r_error = Variant::get_call_error_text(runner.ptr(), SNAME("run"), args, 1, error);
-	} else if (!log.error.is_empty()) {
+	const Variant value = RustProject::run_editor_tool(p_artifact, r_error);
+	if (r_error.is_empty()) {
 		r_error = log.error;
-	} else if (value.get_type() == Variant::OBJECT) {
-		Object *object = value.get_validated_object();
-		if (object && object->is_class("GDScriptFunctionState")) {
-			r_error = "Only synchronous code is supported. Do not use await.";
-		}
 	}
 	Dictionary result;
 	result["output"] = log.output;
@@ -155,7 +128,7 @@ void MCPService::_review_request(const Dictionary &p_request) {
 	Label *warning = memnew(Label);
 	warning->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	warning->set_text(ProjectSettings::get_singleton()->globalize_path("res://") + "\n" +
-			(script ? TTR("Unsandboxed code can change files and run processes. Trust allows this client to execute further code, control the game and undo/redo without review for 15 minutes. Revoke in the title bar.") : TTR("Review the requested operation. Changes may not be undoable.")));
+			(script ? TTR("Cargo compiles this Rust code in the project and can execute build scripts. Native code is unsandboxed. Trust allows more code, game control and undo/redo for 15 minutes. Revoke in the title bar.") : TTR("Review the requested operation. Changes may not be undoable.")));
 	box->add_child(warning);
 	TextEdit *preview = memnew(TextEdit);
 	preview->set_editable(false);
@@ -180,18 +153,18 @@ void MCPService::_revoke_session() {
 	_append_audit("godot.execute", "revoked", "Client authorization ended.");
 }
 
-Dictionary MCPService::_execute(const Variant &p_id, const String &p_code, bool p_session) {
-	_append_audit("godot.execute", p_session ? "session" : "once", p_code.sha256_text());
-	String error;
-	Dictionary result = run_code(p_code, error);
+void MCPService::_execute(const Variant &p_id, const String &p_code, bool p_grant, bool p_trusted) {
+	Node *root = EditorInterface::get_singleton()->get_edited_scene_root();
+	reviewed_scene = root ? root->get_instance_id() : ObjectID();
+	_append_audit("godot.execute", p_grant || p_trusted ? "session" : "once", p_code.sha256_text());
+	const Callable done = callable_mp(this, &MCPService::_tool_compiled).bind(connection_generation, p_grant, p_trusted);
+	_begin_operation(nullptr, p_id, 540000);
+	pending_rust_done = done;
+	RustEditorPlugin *rust = RustEditorPlugin::get_singleton();
+	const String error = rust ? rust->compile_reviewed_tool(p_code, done) : String("Rust editor integration is unavailable.");
 	if (!error.is_empty()) {
-		Dictionary response = _make_error(p_id, -32040, error);
-		Dictionary detail = response["error"];
-		detail["data"] = result;
-		return response;
+		_finish_operation({}, error);
 	}
-	result["authorization"] = p_session ? "session" : "once";
-	return _tool_response(p_id, result);
 }
 
 void MCPService::_resolve_review(bool p_approved, bool p_trust) {
@@ -226,9 +199,38 @@ void MCPService::_resolve_review(bool p_approved, bool p_trust) {
 	}
 
 	const Dictionary args = params["arguments"];
-	Dictionary response = _execute(request["id"], args["code"], p_trust);
+	_execute(request["id"], args["code"], p_trust);
+}
+
+void MCPService::_tool_compiled(const Dictionary &p_result, const String &p_error, uint64_t p_connection, bool p_grant, bool p_trusted) {
+	if (p_connection != connection_generation || pending_rust_done.is_null()) {
+		return;
+	}
+	pending_rust_done = Callable();
+	if (!p_error.is_empty()) {
+		_finish_operation(p_result, p_error);
+		return;
+	}
+	client->poll();
+	Node *root = EditorInterface::get_singleton()->get_edited_scene_root();
+	const uint64_t now = Time::get_singleton()->get_ticks_msec();
+	if (client->get_status() != StreamPeerTCP::STATUS_CONNECTED || now >= pending_deadline ||
+			(p_trusted && (session_token.is_empty() || now >= session_deadline)) ||
+			reviewed_scene != (root ? root->get_instance_id() : ObjectID())) {
+		_finish_operation({}, "Rust execution cancelled: approval expired, client disconnected or scene changed.");
+		return;
+	}
+	String error;
+	Dictionary result = run_code(p_result["artifact"], error);
+	if (!error.is_empty()) {
+		_finish_operation(result, error);
+		return;
+	}
+	result["authorization"] = p_grant || p_trusted ? "session" : "once";
+	Dictionary response = _tool_response(pending_request_id, result);
+	_cancel_operation();
 	// Issue a bearer capability only after local consent and a successful first run.
-	if (p_trust && response.has("result")) {
+	if (p_grant) {
 		uint8_t secret[32];
 		if (CryptoCore::generate_random(secret, sizeof(secret)) == OK) {
 			_revoke_session();

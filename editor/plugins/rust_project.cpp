@@ -49,7 +49,6 @@ static constexpr const char *LIB_RS = "res://rust/src/lib.rs";
 static constexpr const char *CARGO_CONFIG = "res://rust/.cargo/config.toml";
 static constexpr const char *MARKER = "res://rust/.gdignore";
 static constexpr const char *MARKER_TEXT = "# Godot Rust project v1";
-static constexpr const char *EXTENSION = "res://rust_game.gdextension";
 static constexpr const char *BIN_DIR = "res://rust_bin";
 
 #if defined(WINDOWS_ENABLED)
@@ -151,6 +150,99 @@ mod tests {
 }
 )rust";
 
+static constexpr const char *SCRIPT_TEMPLATE = R"rust(use godot::classes::{I$BASE, $BASE};
+use godot::prelude::*;
+
+#[derive(GodotClass)]
+#[class(base=$BASE, init)]
+pub struct $CLASS {
+    base: Base<$BASE>,
+}
+
+#[godot_api]
+impl I$BASE for $CLASS {
+    fn ready(&mut self) {
+        godot_print!("$CLASS ready");
+    }
+}
+)rust";
+
+static constexpr const char *COUNTDOWN_TEMPLATE = R"rust(use godot::classes::{I$BASE, $BASE};
+use godot::prelude::*;
+
+#[derive(GodotClass)]
+#[class(base=$BASE, init)]
+pub struct $CLASS {
+    #[export(range = (0.01, 3600.0, 0.01))]
+    #[init(val = 1.0)]
+    delay_seconds: f64,
+    #[export]
+    #[init(val = true)]
+    start_on_ready: bool,
+    #[export]
+    use_physics_ticks: bool,
+    remaining: f64,
+    base: Base<$BASE>,
+}
+
+#[godot_api]
+impl $CLASS {
+    #[signal]
+    fn countdown_finished();
+
+    #[func]
+    pub fn start_countdown(&mut self) {
+        self.remaining = self.delay_seconds.max(0.01);
+        let physics = self.use_physics_ticks;
+        self.base_mut().set_process(!physics);
+        self.base_mut().set_physics_process(physics);
+    }
+
+    #[func]
+    pub fn stop_countdown(&mut self) {
+        self.remaining = 0.0;
+        self.base_mut().set_process(false);
+        self.base_mut().set_physics_process(false);
+    }
+
+    fn tick(&mut self, delta: f64) {
+        self.remaining -= delta;
+        if self.remaining <= 0.0 {
+            // A receiver may restart the countdown synchronously.
+            self.stop_countdown();
+            self.signals().countdown_finished().emit();
+        }
+    }
+}
+
+#[godot_api]
+impl I$BASE for $CLASS {
+    fn enter_tree(&mut self) {
+        self.base_mut().request_ready();
+    }
+
+    fn ready(&mut self) {
+        if self.start_on_ready {
+            self.start_countdown();
+        } else {
+            self.stop_countdown();
+        }
+    }
+
+    fn process(&mut self, delta: f64) {
+        self.tick(delta);
+    }
+
+    fn physics_process(&mut self, delta: f64) {
+        self.tick(delta);
+    }
+
+    fn exit_tree(&mut self) {
+        self.stop_countdown();
+    }
+}
+)rust";
+
 static bool editor_active() {
 	return Engine::get_singleton()->is_editor_hint() && !Engine::get_singleton()->is_recovery_mode_hint();
 }
@@ -166,6 +258,29 @@ static bool safe_path(const String &p_path) {
 		}
 	}
 	return true;
+}
+
+bool is_source_file(const String &p_path) {
+	if (!p_path.begins_with("res://rust/") || (p_path.get_extension() != "rs" && p_path != MANIFEST && p_path != CARGO_CONFIG)) {
+		return false;
+	}
+	return p_path == p_path.simplify_path() && safe_path(p_path) && FileAccess::exists(p_path);
+}
+
+bool is_script_path(const String &p_path) {
+	if (!p_path.begins_with("res://") || p_path.get_extension() != "rs" || p_path != p_path.simplify_path() || p_path.contains("\\")) {
+		return false;
+	}
+	for (const String &part : p_path.trim_prefix("res://").split("/")) {
+		if (part.begins_with(".") || part == "target" || !part.is_valid_filename()) {
+			return false;
+		}
+	}
+	return safe_path(p_path);
+}
+
+bool is_editor_tool(const String &p_path) {
+	return p_path.begins_with("res://rust/tools/") && is_script_path(p_path);
 }
 
 static bool vacant(const String &p_path) {
@@ -214,17 +329,32 @@ bool is_valid_class_name(const String &p_class) {
 	return !p_class.is_empty() && p_class.length() <= 64 && p_class[0] >= 'A' && p_class[0] <= 'Z' && p_class != "Self" && p_class.is_valid_ascii_identifier();
 }
 
-static String artifact_path() {
-	return String("res://.godot/rust/target/debug/") + LIB_NAME;
+String artifact_path(bool p_debug) {
+	return String("res://.godot/rust/target/").path_join(p_debug ? "debug" : "release").path_join(LIB_NAME);
 }
 
-bool exists() {
-	if (!safe_path(MARKER) || !FileAccess::exists(MARKER)) {
+static bool has_marker() {
+	if (!FileAccess::exists(MARKER) || !safe_path(MARKER)) {
 		return false;
 	}
 	Ref<FileAccess> marker = FileAccess::open(MARKER, FileAccess::READ);
-	return marker.is_valid() && marker->get_line() == MARKER_TEXT &&
-			safe_path(MANIFEST) && FileAccess::exists(MANIFEST) && safe_path(LIB_RS) && FileAccess::exists(LIB_RS) &&
+	return marker.is_valid() && marker->get_line() == MARKER_TEXT;
+}
+
+bool is_managed() {
+	if (has_marker()) {
+		return true;
+	}
+	// Missing sources must not silently turn a previous editor build into a release.
+	if (!FileAccess::exists(EXTENSION) || !safe_path(EXTENSION)) {
+		return false;
+	}
+	Ref<FileAccess> file = FileAccess::open(EXTENSION, FileAccess::READ);
+	return file.is_valid() && file->get_line() == "; Managed by Godot Rust";
+}
+
+bool exists() {
+	return has_marker() && safe_path(MANIFEST) && FileAccess::exists(MANIFEST) && safe_path(LIB_RS) && FileAccess::exists(LIB_RS) &&
 			safe_path(CARGO_CONFIG) && safe_path("res://rust/.cargo/config") && safe_path("res://rust/Cargo.lock") && safe_path(artifact_path());
 }
 
@@ -236,6 +366,11 @@ String last_artifact() {
 static Ref<GDExtension> loaded_extension() {
 	GDExtensionManager *manager = GDExtensionManager::get_singleton();
 	return manager->is_extension_loaded(EXTENSION) ? manager->get_extension(EXTENSION) : Ref<GDExtension>();
+}
+
+bool is_loaded() {
+	const Ref<GDExtension> extension = loaded_extension();
+	return extension.is_valid() && extension->is_library_open();
 }
 
 Dictionary status() {
@@ -276,7 +411,28 @@ static bool class_name_taken(const String &p_class) {
 	return p_class == "Base" || p_class == "INode3D" || p_class == "GodotClass" || p_class == "GameExtension" || p_class == "Variant";
 }
 
-static Dictionary generate(const String &p_class, bool p_create, String &r_error) {
+static String module_name(const String &p_class) {
+	// Prefix module names so classes like Type or Match don't generate Rust keywords.
+	return "node_" + p_class.to_snake_case();
+}
+
+String node_source(const String &p_class) {
+	if (!is_valid_class_name(p_class) || !exists()) {
+		return {};
+	}
+	const String path = "res://rust/src/" + module_name(p_class) + ".rs";
+	return safe_path(path) && FileAccess::exists(path) ? path : String();
+}
+
+static String cargo_manifest() {
+#ifdef REAL_T_IS_DOUBLE
+	return vformat(CARGO_TEMPLATE, ", \"double-precision\"");
+#else
+	return vformat(CARGO_TEMPLATE, "");
+#endif
+}
+
+static Dictionary generate(const String &p_class, const String &p_base, bool p_countdown, bool p_create, String &r_error) {
 	r_error = String();
 	if (!editor_active()) {
 		r_error = "Rust projects require an active editor outside recovery mode.";
@@ -291,21 +447,32 @@ static Dictionary generate(const String &p_class, bool p_create, String &r_error
 		return {};
 	}
 
-	// Prefix module names so classes like Type or Match don't generate Rust keywords.
-	const String module = "node_" + p_class.to_snake_case();
+	const String module = module_name(p_class);
 	const String source = "res://rust/src/" + module + ".rs";
 	const String declaration = "mod " + module + ";\n";
-	const String node = String(NODE_TEMPLATE).replace("$CLASS", p_class);
+	String node;
+	if (p_base.is_empty()) {
+		node = String(NODE_TEMPLATE).replace("$CLASS", p_class);
+	} else {
+		if (!p_base.is_valid_ascii_identifier() || !ClassDB::class_exists(p_base) || ClassDB::get_api_type(p_base) != ClassDB::API_CORE ||
+				!ClassDB::is_parent_class(p_base, "Node") || !ClassDB::can_instantiate(p_base)) {
+			r_error = vformat("Expected an instantiable built-in node class, got '%s'.", p_base);
+			return {};
+		}
+		// godot-rust uses PascalCase for acronyms, retaining the 2D/3D suffixes.
+		const String base = p_base.to_pascal_case().replace("2d", "2D").replace("3d", "3D");
+		if (p_class == base || p_class == "I" + base) {
+			r_error = "Choose a name distinct from the Rust base class and its interface.";
+			return {};
+		}
+		node = String(p_countdown ? COUNTDOWN_TEMPLATE : SCRIPT_TEMPLATE).replace("$BASE", base).replace("$CLASS", p_class);
+	}
 	if (p_create) {
 		if (!vacant("res://rust") || !vacant(EXTENSION) || !vacant(BIN_DIR) || !safe_path("res://.godot/rust/target/debug") || loaded_extension().is_valid()) {
 			r_error = "Cannot create a Rust project over existing rust/, rust_bin/, rust_game.gdextension, or linked work directories.";
 			return {};
 		}
-#ifdef REAL_T_IS_DOUBLE
-		const String manifest = vformat(CARGO_TEMPLATE, ", \"double-precision\"");
-#else
-		const String manifest = vformat(CARGO_TEMPLATE, "");
-#endif
+		const String manifest = cargo_manifest();
 		const String staging = "res://.rust_" + unique_suffix();
 		if (!vacant(staging) || DirAccess::make_dir_absolute(staging) != OK) {
 			r_error = "Cannot create the Rust project directory.";
@@ -355,12 +522,12 @@ static Dictionary generate(const String &p_class, bool p_create, String &r_error
 	return result;
 }
 
-Dictionary create(const String &p_class, String &r_error) {
-	return generate(p_class.is_empty() ? "RustPlayer" : p_class, true, r_error);
+Dictionary create(const String &p_class, String &r_error, const String &p_base, bool p_countdown) {
+	return generate(p_class.is_empty() ? "RustPlayer" : p_class, p_base, p_countdown, true, r_error);
 }
 
-Dictionary add_node(const String &p_class, String &r_error) {
-	return generate(p_class, false, r_error);
+Dictionary add_node(const String &p_class, String &r_error, const String &p_base, bool p_countdown) {
+	return generate(p_class, p_base, p_countdown, false, r_error);
 }
 
 static void collect_instances(Node *p_root, Node *p_node, HashMap<StringName, PackedStringArray> &r_instances) {
@@ -410,6 +577,13 @@ Dictionary inspect(const String &p_class, String &r_error) {
 		data["base"] = String(ClassDB::get_parent_class(entry.key));
 		data["properties"] = property_data;
 		data["methods"] = method_data;
+		List<MethodInfo> signals;
+		ClassDB::get_signal_list(entry.key, &signals, true);
+		Array signal_data;
+		for (const MethodInfo &signal : signals) {
+			signal_data.push_back(Dictionary(signal));
+		}
+		data["signals"] = signal_data;
 		data["instances"] = entry.value;
 		classes.push_back(data);
 	}
@@ -417,8 +591,118 @@ Dictionary inspect(const String &p_class, String &r_error) {
 	return result;
 }
 
-static String extension_config(const String &p_library) {
-	return vformat("; Managed by Godot Rust\n[configuration]\nentry_symbol = \"gdext_rust_init\"\ncompatibility_minimum = \"4.8\"\nreloadable = true\n\n[libraries]\n%s = \"%s\"\n", PLATFORM_TAG, p_library);
+static String extension_config(const String &p_library, bool p_reloadable = true) {
+	return vformat("; Managed by Godot Rust\n[configuration]\nentry_symbol = \"gdext_rust_init\"\ncompatibility_minimum = \"4.8\"\nreloadable = %s\n\n[libraries]\n%s = \"%s\"\n", p_reloadable ? "true" : "false", PLATFORM_TAG, p_library);
+}
+
+String export_config() {
+	return extension_config(String("res://") + LIB_NAME, false);
+}
+
+String open_editor_tool(String &r_error) {
+	const String path = "res://rust/tools/editor.rs";
+	if (!exists() || !is_editor_tool(path) || DirAccess::make_dir_recursive_absolute(path.get_base_dir()) != OK) {
+		r_error = "Create a managed Rust project first. The tools folder must not be linked.";
+		return {};
+	}
+	if (!FileAccess::exists(path) && !write_text(path, R"rust(// Run File: root is Option<Gd<Node>>. Return a Variant.
+let count = root.as_ref().map(|node| node.get_child_count()).unwrap_or(0);
+godot_print!("Scene children: {}", count);
+count.to_variant()
+)rust", r_error)) {
+		return {};
+	}
+	return path;
+}
+
+// One private crate per editor process. Share the bindings cache, never the game's
+// manifest, library, tracked modules or extension list.
+static String tool_name() {
+	return "godot_editor_task_" + itos(OS::get_singleton()->get_process_id());
+}
+
+static String tool_folder() {
+	return String("res://.godot/rust/").path_join(tool_name());
+}
+
+String prepare_editor_tool(const String &p_code) {
+	const String folder = tool_folder();
+	const String source = folder.path_join("src");
+	if (!safe_path(source) || DirAccess::make_dir_recursive_absolute(source) != OK) {
+		return "Cannot create an unlinked Rust editor tool directory.";
+	}
+	const String module = String(LIB_TEMPLATE) + R"rust(#[allow(unused_imports)]
+use godot::classes::{EditorInterface, Node};
+
+#[derive(GodotClass)]
+#[class(tool, init, base=RefCounted)]
+struct GodotRustEditorTask { base: Base<RefCounted> }
+
+#[godot_api]
+impl GodotRustEditorTask {
+    #[func]
+    #[allow(unused_variables)]
+    fn run(&self, root: Option<Gd<Node>>) -> Variant {
+        include!("task.rs")
+    }
+}
+)rust";
+	String error;
+	if (!write_text(folder.path_join("Cargo.toml"), cargo_manifest().replace("godot_game", tool_name()), error) ||
+			!write_text(source.path_join("lib.rs"), module, error) ||
+			!write_text(source.path_join("task.rs"), "{\n" + p_code + "\n}\n", error)) {
+		return error;
+	}
+	return {};
+}
+
+Variant run_editor_tool(const String &p_artifact, String &r_error) {
+	const String expected = artifact_path().replace("godot_game", tool_name());
+	if (!editor_active() || expected != p_artifact || !safe_path(expected) || !FileAccess::exists(expected)) {
+		r_error = "Expected the newly compiled Rust editor tool library.";
+		return {};
+	}
+	const String descriptor = tool_folder().path_join("tool.gdextension");
+	GDExtensionManager *manager = GDExtensionManager::get_singleton();
+	const bool reload = manager->is_extension_loaded(descriptor);
+	if (!reload && ClassDB::class_exists("GodotRustEditorTask")) {
+		r_error = "GodotRustEditorTask is reserved for editor tools.";
+		return {};
+	}
+	// The editor watches the loaded DLL for changes on focus. Never point it at
+	// Cargo's output: a cancelled or disconnected request must not hot-load.
+	const String library = tool_folder().path_join(String(LIB_NAME).replace("godot_game", "active"));
+	const String temp = library + "." + unique_suffix() + ".tmp";
+	if (!safe_path(library) || !vacant(temp)) {
+		r_error = "Unsafe Rust editor library path.";
+		return {};
+	}
+	if (!reload && !write_text(descriptor, extension_config(library), r_error)) {
+		return {};
+	}
+	if (DirAccess::copy_absolute(expected, temp) != OK || DirAccess::rename_absolute(temp, library) != OK) {
+		DirAccess::remove_absolute(temp);
+		r_error = "Could not stage the approved Rust editor library.";
+		return {};
+	}
+	const auto status = reload ? manager->reload_extension(descriptor) : manager->load_extension(descriptor);
+	if (status != GDExtensionManager::LOAD_STATUS_OK || !ClassDB::can_instantiate("GodotRustEditorTask")) {
+		r_error = "Could not load the Rust editor tool. Enable extension reloading and check the Output panel.";
+		return {};
+	}
+	Ref<RefCounted> runner = Object::cast_to<RefCounted>(ClassDB::instantiate("GodotRustEditorTask"));
+	if (runner.is_null()) {
+		r_error = "The Rust editor tool class must extend RefCounted.";
+		return {};
+	}
+	const Variant root = EditorInterface::get_singleton()->get_edited_scene_root();
+	const Variant *args[] = { &root };
+	Callable::CallError error;
+	const Variant value = runner->callp(SNAME("run"), args, 1, error);
+	if (error.error != Callable::CallError::CALL_OK) {
+		r_error = Variant::get_call_error_text(runner.ptr(), SNAME("run"), args, 1, error);
+	}
+	return value;
 }
 
 static String version_prefix() {
@@ -438,6 +722,48 @@ static String managed_library(const String &p_config) {
 		return String();
 	}
 	return library;
+}
+
+String validate_export(bool p_debug) {
+	if (!exists() || !safe_path(artifact_path(p_debug)) || !safe_path(EXTENSION)) {
+		return "Incomplete or linked Rust project. Check rust/, rust_game.gdextension and .godot/rust/target.";
+	}
+	if (FileAccess::exists(EXTENSION)) {
+		String config;
+		String error;
+		if (!read_text(EXTENSION, config, error)) {
+			return error;
+		}
+		if (managed_library(config).is_empty()) {
+			return "Cannot export a modified or unmanaged rust_game.gdextension.";
+		}
+	}
+	return {};
+}
+
+String register_export_classes(bool p_debug) {
+	if (is_loaded()) {
+		return {};
+	}
+	// Scene conversion instantiates native classes. A clean command-line checkout
+	// has no editor descriptor; register its freshly built library for this process
+	// only. Keep it loaded until shutdown, as converted scenes may still be alive.
+	const String descriptor = "res://.godot/rust/export_" + unique_suffix() + ".gdextension";
+	String error;
+	if (!vacant(descriptor)) {
+		return "Cannot create a temporary Rust export descriptor.";
+	}
+	if (!write_text(descriptor, extension_config(artifact_path(p_debug), false), error)) {
+		return error;
+	}
+	const GDExtensionManager::LoadStatus status = GDExtensionManager::get_singleton()->load_extension(descriptor);
+	if (DirAccess::remove_absolute(descriptor) != OK) {
+		return "Cannot remove temporary Rust export descriptor: " + descriptor;
+	}
+	if (status != GDExtensionManager::LOAD_STATUS_OK) {
+		return vformat("Cannot register Rust classes for scene conversion (status %d).", int(status));
+	}
+	return {};
 }
 
 static void notify_reloaded() {
