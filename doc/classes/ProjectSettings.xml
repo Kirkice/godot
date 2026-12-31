@@ -2903,7 +2903,46 @@
 		<member name="rendering/anti_aliasing/quality/nvidia_dlss" type="int" setter="" getter="" default="0" keywords="dlaa, neural rendering, ngx">
 			Selects temporal antialiasing for the main game window: Disabled (use the existing antialiasing settings), NVIDIA DLAA, or NVIDIA DLAA followed by DLSS 5 Neural Rendering. The neural pass processes the tonemapped 3D image before the canvas is drawn. It requires an opaque SDR target without 2D MSAA.
 			Requires an NGX-enabled Windows x86_64 build, Forward+, Direct3D 12, compatible NVIDIA hardware and drivers, and matching NVIDIA runtime libraries next to the executable. Use native resolution, no 3D MSAA and no XR. The neural pass is skipped if unavailable. Selecting either mode enables [member Viewport.use_taa] on the main game viewport so ordinary TAA can be used when DLAA is unavailable. Temporal upscalers such as FSR2 take precedence.
-			[b]Note:[/b] This setting is read at startup. It does not enable frame generation or resolution upscaling.
+			[b]Note:[/b] This setting is read at startup. With either DLAA mode, use [method RenderingServer.set_dlss_neural_rendering_enabled] to toggle the neural pass at runtime without changing DLAA or TAA. Starting with Disabled prevents runtime initialization. This setting does not enable frame generation or resolution upscaling.
+		</member>
+		<member name="rendering/anti_aliasing/quality/nvidia_dlss_auto_mask" type="bool" setter="" getter="" default="true">
+			Enables the neural model's automatic mask for skin processing. See [method RenderingServer.set_dlss_neural_rendering_model].
+		</member>
+		<member name="rendering/anti_aliasing/quality/nvidia_dlss_backend" type="int" setter="" getter="" default="0" keywords="neural rendering, ngx, community">
+			Selects the Neural Rendering backend when the neural pass is enabled at startup or with [method RenderingServer.set_dlss_neural_rendering_enabled]. Auto selects official NVIDIA NGX on GeForce RTX 50 series and the optional community backend on GeForce RTX 40 series, including laptop variants. The engine checks the active Direct3D 12 adapter's PCI vendor and device IDs, not its display name. Explicit choices require the same hardware as Auto. Unrecognized IDs, unsupported GPUs, missing runtimes and backend failures leave DLAA enabled if available, without trying the other backend.
+			The official backend uses the NVIDIA [code]nvngx_dlssnr.dll[/code] next to the executable. To enable the optional community backend, build the Windows editor and templates with [code]ngx_sdk[/code] and [code]dlss_community=yes[/code]. This downloads pinned dependencies into [code]%LOCALAPPDATA%/Godot/build_deps/dlss_community[/code] on first build, builds the adapter separately, and places it and the OneClick [code]310.8.SF-v2[/code] model in [code]dlss_community/[/code] beside the executable. The game checks both files before loading and never downloads them at runtime. For Windows exports, see [member EditorExportPlatformWindows.application/export_dlss_community].
+			[b]Note:[/b] This startup setting does not change DLAA. The community backend is unofficial and uses unsigned native code. Only install binaries you trust.
+		</member>
+		<member name="rendering/anti_aliasing/quality/nvidia_dlss_color_strength" type="float" setter="" getter="" default="1.0">
+			Sets the initial strength of color changes from DLSS 5 Neural Rendering, from [code]0.0[/code] to [code]1.0[/code]. To change it at runtime, use [method RenderingServer.set_dlss_neural_rendering_strengths].
+		</member>
+		<member name="rendering/anti_aliasing/quality/nvidia_dlss_debug" type="int" setter="" getter="" default="0">
+			Sets the initial DLSS 5 Neural Rendering comparison view: Off (normal output), Split (original on the left and blended output on the right), Original, or Raw NR (neural output before blending). To change it at runtime, use [method RenderingServer.set_dlss_neural_rendering_debug].
+		</member>
+		<member name="rendering/anti_aliasing/quality/nvidia_dlss_detail_strength" type="float" setter="" getter="" default="1.0">
+			Sets the initial strength of detail changes from DLSS 5 Neural Rendering, from [code]0.0[/code] to [code]1.0[/code]. To change it at runtime, use [method RenderingServer.set_dlss_neural_rendering_strengths].
+		</member>
+		<member name="rendering/anti_aliasing/quality/nvidia_dlss_intensity" type="float" setter="" getter="" default="1.0">
+			Sets the initial blend between the original image ([code]0.0[/code]) and the result of DLSS 5 Neural Rendering ([code]1.0[/code]). To change it at runtime, use [method RenderingServer.set_dlss_neural_rendering_strengths]. To stop evaluating the neural pass, use [method RenderingServer.set_dlss_neural_rendering_enabled] instead.
+		</member>
+		<member name="rendering/anti_aliasing/quality/nvidia_dlss_local_structure" type="float" setter="" getter="" default="0.7">
+			Controls local structure in each neural pass. See [method RenderingServer.set_dlss_neural_rendering_model].
+		</member>
+		<member name="rendering/anti_aliasing/quality/nvidia_dlss_local_tone" type="float" setter="" getter="" default="0.3">
+			Controls local tone in each neural pass. See [method RenderingServer.set_dlss_neural_rendering_model].
+		</member>
+		<member name="rendering/anti_aliasing/quality/nvidia_dlss_model_intensity" type="float" setter="" getter="" default="1.0">
+			Controls the neural model's intensity per pass, before the final blend. See [method RenderingServer.set_dlss_neural_rendering_model].
+		</member>
+		<member name="rendering/anti_aliasing/quality/nvidia_dlss_passes" type="int" setter="" getter="" default="1">
+			Number of consecutive DLSS 5 Neural Rendering passes, from [code]1[/code] to [code]3[/code]. Additional passes increase GPU time and video memory use. See [method RenderingServer.set_dlss_neural_rendering_passes].
+		</member>
+		<member name="rendering/anti_aliasing/quality/nvidia_dlss_resolution" type="int" setter="" getter="" default="0">
+			Sets the initial processing resolution of DLSS 5 Neural Rendering. Auto selects Native for RTX 4090, 5080 and 5090, 75% for RTX 4070, 4080 and 5070, and 50% for the remaining supported models. Native uses the full image, while 75% and 50% reduce each dimension of the neural pass. DLAA, 3D rendering and the canvas remain at their original resolution.
+			To change the preset at runtime, use [method RenderingServer.set_dlss_neural_rendering_resolution]. To check the actual processing size, use [method RenderingServer.get_dlss_neural_rendering_status].
+		</member>
+		<member name="rendering/anti_aliasing/quality/nvidia_dlss_skin_structure" type="float" setter="" getter="" default="0.5">
+			Controls skin structure in each neural pass. See [method RenderingServer.set_dlss_neural_rendering_model].
 		</member>
 		<member name="rendering/anti_aliasing/quality/screen_space_aa" type="int" setter="" getter="" default="0" keywords="fxaa, smaa">
 			Sets the screen-space antialiasing mode for the default screen [Viewport]. Screen-space antialiasing works by selectively blurring edges in a post-process shader. It differs from MSAA which takes multiple coverage samples while rendering objects. Screen-space AA methods are typically faster than MSAA and will smooth out specular aliasing, but tend to make scenes appear blurry. The blurriness is partially counteracted by automatically using a negative mipmap LOD bias (see [member rendering/textures/default_filters/texture_mipmap_bias]).

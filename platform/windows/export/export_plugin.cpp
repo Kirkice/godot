@@ -49,6 +49,10 @@
 
 #include "modules/svg/image_loader_svg.h"
 
+#ifdef GODOT_DLSS_COMMUNITY_ENABLED
+#include "drivers/d3d12/dlss_community.gen.h"
+#endif
+
 #ifdef WINDOWS_ENABLED
 #include <shlobj.h>
 
@@ -300,6 +304,49 @@ Error EditorExportPlatformWindows::export_project(const Ref<EditorExportPreset> 
 		}
 	}
 
+#ifdef GODOT_DLSS_COMMUNITY_ENABLED
+	if (p_preset->get("application/export_dlss_community")) {
+		const int64_t backend = get_project_setting(p_preset, "rendering/anti_aliasing/quality/nvidia_dlss_backend");
+		const int64_t mode = get_project_setting(p_preset, "rendering/anti_aliasing/quality/nvidia_dlss");
+		if (arch != "x86_64" || (mode != 1 && mode != 2) || (backend != 0 && backend != 2)) {
+			add_message(EXPORT_MESSAGE_ERROR, TTR("DLSS Community"), TTR("Community runtime export requires an x86_64 template, DLAA enabled and Auto or Community selected."));
+			return ERR_INVALID_PARAMETER;
+		}
+		const String src_dir = template_path.get_base_dir();
+		const String dst_dir = path.get_base_dir();
+		const DLSSCommunity::File files[] = { DLSSCommunity::DLAA, DLSSCommunity::ADAPTER, DLSSCommunity::MODEL };
+		// Validate the complete set before copying anything. Never replace a different DLAA DLL.
+		for (const DLSSCommunity::File &file : files) {
+			const String src = src_dir.path_join(file.path);
+			const String dst = dst_dir.path_join(file.path);
+			if (!FileAccess::exists(src) || FileAccess::get_sha256(src) != file.sha256) {
+				add_message(EXPORT_MESSAGE_ERROR, TTR("DLSS Community"), vformat(TTR("Missing or incompatible runtime file \"%s\". Use matching editor and template builds."), src));
+				return ERR_FILE_CORRUPT;
+			}
+			if (FileAccess::exists(dst) && FileAccess::get_sha256(dst) != file.sha256) {
+				add_message(EXPORT_MESSAGE_ERROR, TTR("DLSS Community"), vformat(TTR("Refusing to overwrite a different runtime file \"%s\"."), dst));
+				return ERR_ALREADY_EXISTS;
+			}
+		}
+		const String runtime_dir = dst_dir.path_join("dlss_community");
+		Error copy_error = da->make_dir_recursive(runtime_dir);
+		if (copy_error != OK) {
+			add_message(EXPORT_MESSAGE_ERROR, TTR("DLSS Community"), vformat(TTR("Could not create directory \"%s\"."), runtime_dir));
+			return copy_error;
+		}
+		for (const DLSSCommunity::File &file : files) {
+			const String dst = dst_dir.path_join(file.path);
+			if (!FileAccess::exists(dst)) {
+				copy_error = da->copy(src_dir.path_join(file.path), dst, get_chmod_flags());
+				if (copy_error != OK) {
+					add_message(EXPORT_MESSAGE_ERROR, TTR("DLSS Community"), vformat(TTR("Failed to copy runtime file \"%s\"."), dst));
+					return copy_error;
+				}
+			}
+		}
+	}
+#endif
+
 	// Export project.
 	String pck_path = path;
 	if (embedded) {
@@ -432,6 +479,10 @@ bool EditorExportPlatformWindows::get_export_option_visibility(const EditorExpor
 		return false;
 	}
 
+	if (p_option == "application/export_dlss_community") {
+		return advanced_options_enabled;
+	}
+
 	// Hide resources.
 	bool mod_res = p_preset->get("application/modify_resources");
 	if (!mod_res && p_option != "application/modify_resources" && p_option != "application/export_angle" && p_option != "application/export_d3d12" && p_option != "application/d3d12_agility_sdk_multiarch" && p_option.begins_with("application/")) {
@@ -484,6 +535,9 @@ void EditorExportPlatformWindows::get_export_options(List<ExportOption> *r_optio
 	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "application/trademarks"), ""));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "application/export_angle", PROPERTY_HINT_ENUM, "Auto,Yes,No"), 0, true));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "application/export_d3d12", PROPERTY_HINT_ENUM, "Auto,Yes,No"), 0, true));
+#ifdef GODOT_DLSS_COMMUNITY_ENABLED
+	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "application/export_dlss_community"), false));
+#endif
 	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "application/d3d12_agility_sdk_multiarch"), true, true));
 
 	String run_script = "Expand-Archive -LiteralPath '{temp_dir}\\{archive_name}' -DestinationPath '{temp_dir}'\n"

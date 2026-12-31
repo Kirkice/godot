@@ -47,6 +47,10 @@
 
 class RenderingContextDriverD3D12;
 
+namespace RenderingServerTypes {
+struct DLSSNRSettings;
+}
+
 namespace D3D12MA {
 class Allocation;
 class Allocator;
@@ -956,8 +960,8 @@ public:
 	virtual uint64_t get_resource_native_handle(DriverResource p_type, ID p_driver_id) override final;
 #ifdef GODOT_NGX_ENABLED
 	bool dlss_available();
-	bool dlss_nr_available();
-	void dlss_evaluate(CommandBufferID p_cmd, ID3D12Resource *p_color, ID3D12Resource *p_depth, ID3D12Resource *p_motion, ID3D12Resource *p_output, Vector2 p_jitter, bool p_reset, ID3D12Resource *p_control_mask = nullptr);
+	bool dlss_nr_available(Size2i p_native_size, int p_resolution, Size2i &r_work_size, bool &r_needs_control_mask, int &r_passes);
+	void dlss_evaluate(CommandBufferID p_cmd, ID3D12Resource *p_color, ID3D12Resource *p_depth, ID3D12Resource *p_motion, ID3D12Resource *p_output, Vector2 p_jitter, bool p_reset, int p_pass, ID3D12Resource *p_control_mask, const RenderingServerTypes::DLSSNRSettings &p_settings);
 #endif
 	virtual uint64_t get_total_memory_used() override final;
 	virtual uint64_t get_lazily_memory_used() override final;

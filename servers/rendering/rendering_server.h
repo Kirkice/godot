@@ -31,7 +31,9 @@
 #pragma once
 
 #include "core/io/image.h"
+#include "core/os/mutex.h"
 #include "core/templates/rid.h"
+#include "core/templates/safe_refcount.h"
 #include "core/variant/typed_array.h"
 #include "core/variant/variant.h"
 #include "servers/display/display_server_enums.h"
@@ -69,6 +71,19 @@ class RenderingServer : public Object {
 	int mm_policy = 0;
 	bool render_loop_enabled = true;
 
+	struct DLSSNeuralRendering {
+		SafeFlag enabled;
+		SafeNumeric<int> resolution;
+		BinaryMutex settings_mutex;
+		RenderingServerTypes::DLSSNRSettings settings;
+		SafeNumeric<float> intensity{ 1.0f };
+		SafeNumeric<float> color_strength{ 1.0f };
+		SafeNumeric<float> detail_strength{ 1.0f };
+		SafeNumeric<int> debug;
+		SafeNumeric<uint64_t> status;
+		uint64_t pending_status = 0; // Render thread only, until the frame is submitted.
+	} dlss_neural_rendering;
+
 	Array _get_array_from_surface(uint64_t p_format, Vector<uint8_t> p_vertex_data, Vector<uint8_t> p_attrib_data, Vector<uint8_t> p_skin_data, int p_vertex_len, Vector<uint8_t> p_index_data, int p_index_len, const AABB &p_aabb, const Vector4 &p_uv_scale) const;
 
 	const Vector2 SMALL_VEC2 = Vector2(CMP_EPSILON, CMP_EPSILON);
@@ -77,6 +92,7 @@ class RenderingServer : public Object {
 	virtual TypedArray<StringName> _global_shader_parameter_get_list() const;
 
 protected:
+	void _publish_dlss_neural_rendering_status();
 	RID _make_test_cube();
 	void _free_internal_rids();
 	RID test_texture;
@@ -1023,6 +1039,25 @@ public:
 
 	virtual Color get_default_clear_color() = 0;
 	virtual void set_default_clear_color(const Color &p_color) = 0;
+
+	/* DLSS NEURAL RENDERING */
+
+	void set_dlss_neural_rendering_enabled(bool p_enabled);
+	bool is_dlss_neural_rendering_enabled() const;
+	void set_dlss_neural_rendering_resolution(int p_resolution);
+	int get_dlss_neural_rendering_resolution() const;
+	void set_dlss_neural_rendering_passes(int p_passes);
+	int get_dlss_neural_rendering_passes() const;
+	void set_dlss_neural_rendering_model(float p_intensity, float p_local_structure, float p_local_tone, float p_skin_structure, bool p_auto_mask);
+	RenderingServerTypes::DLSSNRSettings get_dlss_neural_rendering_settings() const;
+	void set_dlss_neural_rendering_strengths(float p_intensity, float p_color_strength, float p_detail_strength);
+	float get_dlss_neural_rendering_intensity() const;
+	float get_dlss_neural_rendering_color_strength() const;
+	float get_dlss_neural_rendering_detail_strength() const;
+	void set_dlss_neural_rendering_debug(int p_debug);
+	int get_dlss_neural_rendering_debug() const;
+	void set_dlss_neural_rendering_status(int p_backend, Size2i p_size, int p_passes);
+	Dictionary get_dlss_neural_rendering_status() const;
 
 	/* MISC */
 

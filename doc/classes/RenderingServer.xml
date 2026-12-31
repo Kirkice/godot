@@ -1663,6 +1663,30 @@
 				Returns the default clear color which is used when a specific clear color has not been selected. See also [method set_default_clear_color].
 			</description>
 		</method>
+		<method name="get_dlss_neural_rendering_passes" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the requested pass count. Use [method get_dlss_neural_rendering_status] to check how many passes ran.
+			</description>
+		</method>
+		<method name="get_dlss_neural_rendering_resolution" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the requested DLSS 5 Neural Rendering resolution preset, including [code]0[/code] for Auto. See [method set_dlss_neural_rendering_resolution]. For the actual processing size in pixels, use [method get_dlss_neural_rendering_status].
+			</description>
+		</method>
+		<method name="get_dlss_neural_rendering_status" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Returns the current request and the latest result reported by the rendering thread for DLSS 5 Neural Rendering. Disabling the pass reports it as inactive immediately. After enabling it or changing its resolution, allow time for the rendering thread to process the change.
+				- [code]enabled[/code] ([bool]): Whether Neural Rendering was requested. See [method is_dlss_neural_rendering_enabled].
+				- [code]active[/code] ([bool]): Whether a backend successfully evaluated the neural pass.
+				- [code]backend[/code] ([int]): [code]0[/code] if inactive, [code]1[/code] for official NVIDIA NGX, or [code]2[/code] for the community backend.
+				- [code]passes[/code] ([int]): Number of successful neural passes in the last reported frame, or [code]0[/code] if inactive.
+				- [code]size[/code] ([Vector2i]): The neural pass resolution in pixels, or [constant Vector2i.ZERO] if inactive.
+				[b]Note:[/b] This reports the neural pass only. An inactive pass does not imply that DLAA is disabled.
+			</description>
+		</method>
 		<method name="get_frame_setup_time_cpu" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -2114,6 +2138,12 @@
 			<description>
 				Returns an array of object IDs intersecting with the provided 3D ray. Only 3D nodes that inherit from [VisualInstance3D] are considered, such as [MeshInstance3D] or [DirectionalLight3D]. Use [method @GlobalScope.instance_from_id] to obtain the actual nodes. A scenario RID must be provided, which is available in the [World3D] you want to query. This forces an update for all resources queued to update.
 				[b]Warning:[/b] This function is primarily intended for editor usage. For in-game use cases, prefer physics collision.
+			</description>
+		</method>
+		<method name="is_dlss_neural_rendering_enabled" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if DLSS 5 Neural Rendering is requested, even if it is unavailable. To check whether it is running, use [method get_dlss_neural_rendering_status].
 			</description>
 		</method>
 		<method name="is_on_render_thread">
@@ -3667,6 +3697,60 @@
 			<param index="0" name="color" type="Color" />
 			<description>
 				Sets the default clear color which is used when a specific clear color has not been selected. See also [method get_default_clear_color].
+			</description>
+		</method>
+		<method name="set_dlss_neural_rendering_debug">
+			<return type="void" />
+			<param index="0" name="debug" type="int" />
+			<description>
+				Sets the DLSS 5 Neural Rendering comparison view. Use [code]0[/code] for normal output, [code]1[/code] for a split view (original on the left, blended result on the right), [code]2[/code] for the original image, or [code]3[/code] for the raw neural output before blending.
+				Showing the original image does not disable the neural pass. To stop evaluating it, use [method set_dlss_neural_rendering_enabled].
+			</description>
+		</method>
+		<method name="set_dlss_neural_rendering_enabled">
+			<return type="void" />
+			<param index="0" name="enabled" type="bool" />
+			<description>
+				Requests or disables DLSS 5 Neural Rendering for the main game window without changing DLAA or [member Viewport.use_taa]. The neural pass processes the tonemapped 3D image before the canvas is drawn.
+				Set [member ProjectSettings.rendering/anti_aliasing/quality/nvidia_dlss] to DLAA to start with the pass off, or DLAA + DLSS 5 Neural Rendering to start with it on. If the project starts with DLSS disabled, this method cannot initialize it.
+				[b]Note:[/b] Requires a compatible Windows build, Forward+, Direct3D 12, supported NVIDIA hardware and a matching backend. The request does not guarantee availability. Check [method get_dlss_neural_rendering_status] after rendering a frame.
+			</description>
+		</method>
+		<method name="set_dlss_neural_rendering_model">
+			<return type="void" />
+			<param index="0" name="intensity" type="float" />
+			<param index="1" name="local_structure" type="float" />
+			<param index="2" name="local_tone" type="float" />
+			<param index="3" name="skin_structure" type="float" />
+			<param index="4" name="auto_mask" type="bool" />
+			<description>
+				Sets the model intensity, local structure, local tone, skin structure and automatic skin masking for every neural pass. Each strength is clamped to [code]0.0[/code] through [code]2.0[/code]. Defaults are [code]1.0[/code], [code]0.7[/code], [code]0.3[/code], [code]0.5[/code] and [code]true[/code], respectively.
+				Changing these values recreates the neural features and may briefly stall rendering. For continuous blending, use [method set_dlss_neural_rendering_strengths] instead.
+			</description>
+		</method>
+		<method name="set_dlss_neural_rendering_passes">
+			<return type="void" />
+			<param index="0" name="passes" type="int" />
+			<description>
+				Sets the number of consecutive neural passes, clamped to [code]1[/code] through [code]3[/code]. Each pass processes the previous result using the original depth and motion vectors. Blending runs once after the last pass. If a backend rejects an additional pass, the engine keeps the successful passes.
+				Use [method set_dlss_neural_rendering_enabled] to disable Neural Rendering without disabling DLAA.
+			</description>
+		</method>
+		<method name="set_dlss_neural_rendering_resolution">
+			<return type="void" />
+			<param index="0" name="resolution" type="int" />
+			<description>
+				Sets the resolution of the DLSS 5 neural pass only. Use [code]0[/code] for Auto (based on the GPU), [code]1[/code] for native resolution, [code]2[/code] for 75%, or [code]3[/code] for 50% of each dimension. Lower resolutions reduce the work of the neural pass without changing the 3D rendering resolution or the canvas.
+			</description>
+		</method>
+		<method name="set_dlss_neural_rendering_strengths">
+			<return type="void" />
+			<param index="0" name="intensity" type="float" />
+			<param index="1" name="color_strength" type="float" />
+			<param index="2" name="detail_strength" type="float" />
+			<description>
+				Controls how the DLSS 5 neural result is blended with the original 3D image. [param intensity] scales the overall effect, while [param color_strength] and [param detail_strength] control changes to color and detail, respectively. Each value is clamped to the range [code]0.0[/code] to [code]1.0[/code].
+				Setting [param intensity] to [code]0.0[/code] retains the original image in normal output but does not disable evaluation. Use [method set_dlss_neural_rendering_enabled] to turn the neural pass off.
 			</description>
 		</method>
 		<method name="shader_create">

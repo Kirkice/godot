@@ -3544,6 +3544,17 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_default_clear_color"), &RenderingServer::get_default_clear_color);
 	ClassDB::bind_method(D_METHOD("set_default_clear_color", "color"), &RenderingServer::set_default_clear_color);
 
+	ClassDB::bind_method(D_METHOD("set_dlss_neural_rendering_enabled", "enabled"), &RenderingServer::set_dlss_neural_rendering_enabled);
+	ClassDB::bind_method(D_METHOD("is_dlss_neural_rendering_enabled"), &RenderingServer::is_dlss_neural_rendering_enabled);
+	ClassDB::bind_method(D_METHOD("set_dlss_neural_rendering_resolution", "resolution"), &RenderingServer::set_dlss_neural_rendering_resolution);
+	ClassDB::bind_method(D_METHOD("get_dlss_neural_rendering_resolution"), &RenderingServer::get_dlss_neural_rendering_resolution);
+	ClassDB::bind_method(D_METHOD("set_dlss_neural_rendering_passes", "passes"), &RenderingServer::set_dlss_neural_rendering_passes);
+	ClassDB::bind_method(D_METHOD("get_dlss_neural_rendering_passes"), &RenderingServer::get_dlss_neural_rendering_passes);
+	ClassDB::bind_method(D_METHOD("set_dlss_neural_rendering_model", "intensity", "local_structure", "local_tone", "skin_structure", "auto_mask"), &RenderingServer::set_dlss_neural_rendering_model);
+	ClassDB::bind_method(D_METHOD("set_dlss_neural_rendering_strengths", "intensity", "color_strength", "detail_strength"), &RenderingServer::set_dlss_neural_rendering_strengths);
+	ClassDB::bind_method(D_METHOD("set_dlss_neural_rendering_debug", "debug"), &RenderingServer::set_dlss_neural_rendering_debug);
+	ClassDB::bind_method(D_METHOD("get_dlss_neural_rendering_status"), &RenderingServer::get_dlss_neural_rendering_status);
+
 	ClassDB::bind_method(D_METHOD("has_os_feature", "feature"), &RenderingServer::has_os_feature);
 	ClassDB::bind_method(D_METHOD("set_debug_generate_wireframes", "generate"), &RenderingServer::set_debug_generate_wireframes);
 
@@ -3642,6 +3653,103 @@ RID RenderingServer::instance_create2(RID p_base, RID p_scenario) {
 	instance_set_base(instance, p_base);
 	instance_set_scenario(instance, p_scenario);
 	return instance;
+}
+
+void RenderingServer::set_dlss_neural_rendering_enabled(bool p_enabled) {
+	dlss_neural_rendering.enabled.set_to(p_enabled);
+}
+
+bool RenderingServer::is_dlss_neural_rendering_enabled() const {
+	return dlss_neural_rendering.enabled.is_set();
+}
+
+void RenderingServer::set_dlss_neural_rendering_resolution(int p_resolution) {
+	ERR_FAIL_INDEX(p_resolution, 4);
+	dlss_neural_rendering.resolution.set(p_resolution);
+}
+
+int RenderingServer::get_dlss_neural_rendering_resolution() const {
+	return dlss_neural_rendering.resolution.get();
+}
+
+void RenderingServer::set_dlss_neural_rendering_passes(int p_passes) {
+	MutexLock lock(dlss_neural_rendering.settings_mutex);
+	dlss_neural_rendering.settings.passes = CLAMP(p_passes, 1, RenderingServerTypes::DLSSNRSettings::MAX_PASSES);
+}
+
+int RenderingServer::get_dlss_neural_rendering_passes() const {
+	return get_dlss_neural_rendering_settings().passes;
+}
+
+void RenderingServer::set_dlss_neural_rendering_model(float p_intensity, float p_local_structure, float p_local_tone, float p_skin_structure, bool p_auto_mask) {
+	ERR_FAIL_COND(!Math::is_finite(p_intensity) || !Math::is_finite(p_local_structure) || !Math::is_finite(p_local_tone) || !Math::is_finite(p_skin_structure));
+	MutexLock lock(dlss_neural_rendering.settings_mutex);
+	RenderingServerTypes::DLSSNRSettings &settings = dlss_neural_rendering.settings;
+	settings.intensity = CLAMP(p_intensity, 0.0f, 2.0f);
+	settings.local_structure = CLAMP(p_local_structure, 0.0f, 2.0f);
+	settings.local_tone = CLAMP(p_local_tone, 0.0f, 2.0f);
+	settings.skin_structure = CLAMP(p_skin_structure, 0.0f, 2.0f);
+	settings.auto_mask = p_auto_mask;
+}
+
+RenderingServerTypes::DLSSNRSettings RenderingServer::get_dlss_neural_rendering_settings() const {
+	MutexLock lock(dlss_neural_rendering.settings_mutex);
+	return dlss_neural_rendering.settings;
+}
+
+void RenderingServer::set_dlss_neural_rendering_strengths(float p_intensity, float p_color_strength, float p_detail_strength) {
+	ERR_FAIL_COND(!Math::is_finite(p_intensity) || !Math::is_finite(p_color_strength) || !Math::is_finite(p_detail_strength));
+	dlss_neural_rendering.intensity.set(CLAMP(p_intensity, 0.0f, 1.0f));
+	dlss_neural_rendering.color_strength.set(CLAMP(p_color_strength, 0.0f, 1.0f));
+	dlss_neural_rendering.detail_strength.set(CLAMP(p_detail_strength, 0.0f, 1.0f));
+}
+
+float RenderingServer::get_dlss_neural_rendering_intensity() const {
+	return dlss_neural_rendering.intensity.get();
+}
+
+float RenderingServer::get_dlss_neural_rendering_color_strength() const {
+	return dlss_neural_rendering.color_strength.get();
+}
+
+float RenderingServer::get_dlss_neural_rendering_detail_strength() const {
+	return dlss_neural_rendering.detail_strength.get();
+}
+
+void RenderingServer::set_dlss_neural_rendering_debug(int p_debug) {
+	ERR_FAIL_INDEX(p_debug, 4);
+	dlss_neural_rendering.debug.set(p_debug);
+}
+
+int RenderingServer::get_dlss_neural_rendering_debug() const {
+	return dlss_neural_rendering.debug.get();
+}
+
+void RenderingServer::set_dlss_neural_rendering_status(int p_backend, Size2i p_size, int p_passes) {
+	// D3D12 texture dimensions fit in 16 bits. Publish the last successful pass with its frame's size.
+	dlss_neural_rendering.pending_status = (uint64_t(p_backend) << 40) | (uint64_t(p_passes) << 32) | (uint64_t(p_size.x) << 16) | uint64_t(p_size.y);
+}
+
+void RenderingServer::_publish_dlss_neural_rendering_status() {
+	// A skipped frame (no camera, HDR, TAA disabled, etc.) must retire the previous result.
+	if (dlss_neural_rendering.status.get() != dlss_neural_rendering.pending_status) {
+		dlss_neural_rendering.status.set(dlss_neural_rendering.pending_status);
+	}
+	dlss_neural_rendering.pending_status = 0;
+}
+
+Dictionary RenderingServer::get_dlss_neural_rendering_status() const {
+	const bool enabled = is_dlss_neural_rendering_enabled();
+	// A queued evaluation from before the pass was disabled may still complete.
+	const uint64_t status = enabled ? dlss_neural_rendering.status.get() : 0;
+	const int backend = int(status >> 40);
+	Dictionary result;
+	result["enabled"] = enabled;
+	result["active"] = backend != 0;
+	result["backend"] = backend;
+	result["passes"] = int((status >> 32) & 0xff);
+	result["size"] = Size2i(int((status >> 16) & 0xffff), int(status & 0xffff));
+	return result;
 }
 
 bool RenderingServer::is_render_loop_enabled() const {
@@ -3771,7 +3879,30 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/smaa_edge_detection_threshold", PROPERTY_HINT_RANGE, "0.01,0.2,0.01"), 0.05);
 
 	GLOBAL_DEF("rendering/anti_aliasing/quality/use_debanding", false);
-	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss", PROPERTY_HINT_ENUM, "Disabled,DLAA,DLAA + DLSS 5 Neural Rendering"), 0);
+
+	{
+		const int mode = GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss", PROPERTY_HINT_ENUM, "Disabled,DLAA,DLAA + DLSS 5 Neural Rendering"), 0);
+		GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss_backend", PROPERTY_HINT_ENUM, "Auto,Official (RTX 50),Community (RTX 40)"), 0);
+		const int resolution = GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss_resolution", PROPERTY_HINT_ENUM, "Auto,Native (100%),75%,50%"), 0);
+		const RenderingServerTypes::DLSSNRSettings defaults;
+		const int passes = GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss_passes", PROPERTY_HINT_RANGE, "1,3,1"), defaults.passes);
+		const float model_intensity = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_model_intensity", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), defaults.intensity);
+		const float local_structure = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_local_structure", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), defaults.local_structure);
+		const float local_tone = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_local_tone", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), defaults.local_tone);
+		const float skin_structure = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_skin_structure", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), defaults.skin_structure);
+		const bool auto_mask = GLOBAL_DEF("rendering/anti_aliasing/quality/nvidia_dlss_auto_mask", defaults.auto_mask);
+		const float intensity = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_intensity", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 1.0);
+		const float color_strength = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_color_strength", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 1.0);
+		const float detail_strength = GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/anti_aliasing/quality/nvidia_dlss_detail_strength", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 1.0);
+		const int debug = GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/anti_aliasing/quality/nvidia_dlss_debug", PROPERTY_HINT_ENUM, "Off,Split,Original,Raw NR"), 0);
+
+		set_dlss_neural_rendering_enabled(mode == 2);
+		set_dlss_neural_rendering_resolution(resolution);
+		set_dlss_neural_rendering_passes(passes);
+		set_dlss_neural_rendering_model(model_intensity, local_structure, local_tone, skin_structure, auto_mask);
+		set_dlss_neural_rendering_strengths(intensity, color_strength, detail_strength);
+		set_dlss_neural_rendering_debug(debug);
+	}
 
 	{
 		String mode_hints;

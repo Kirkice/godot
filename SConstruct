@@ -206,8 +206,9 @@ opts.Add(BoolVariable("forward_mobile_renderer", "Enable the Mobile renderer (re
 opts.Add(BoolVariable("vulkan", "Enable the Vulkan rendering driver", True))
 opts.Add(BoolVariable("opengl3", "Enable the OpenGL/GLES3 rendering driver", True))
 opts.Add(BoolVariable("d3d12", "Enable the Direct3D 12 rendering driver on supported platforms", False))
-opts.Add("ngx_sdk", "Absolute path to the NGX SDK for DLAA and DLSS Neural Rendering (Windows x86_64, D3D12, MSVC /MD)", "")
+opts.Add("ngx_sdk", "Absolute path to the NGX SDK for DLAA and DLSS Neural Rendering (Windows x86_64, D3D12, MSVC)", "")
 opts.Add("ngx_nr_include", "Directory containing NVIDIA RTX Remix's nvsdk_ngx_defs_dlssnr.h (defaults to ngx_sdk)", "")
+opts.Add(BoolVariable("dlss_community", "Download and build the optional unsigned DLSS NR community runtime (requires ngx_sdk)", False))
 opts.Add(BoolVariable("metal", "Enable the Metal rendering driver on supported platforms (Apple arm64 only)", False))
 opts.Add(BoolVariable("use_volk", "Use the volk library to load the Vulkan loader dynamically", True))
 opts.Add(BoolVariable("accesskit", "Enable the AccessKit driver for screen reader support", True))
@@ -734,6 +735,10 @@ if not env["rendering_device"] or not (env["forward_mobile_renderer"] or env["fo
 
 if env["ngx_nr_include"] and not env["ngx_sdk"]:
     print_error("`ngx_nr_include` requires `ngx_sdk`.")
+    sys.exit(255)
+
+if env["dlss_community"] and not env["ngx_sdk"]:
+    print_error("`dlss_community=yes` requires `ngx_sdk`.")
     sys.exit(255)
 
 if env["ngx_sdk"] and env["platform"] != "windows":

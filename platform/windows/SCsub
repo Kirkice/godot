@@ -99,6 +99,22 @@ env.Depends(prog, "godot.manifest")
 if env.msvc:
     env.Depends(prog, "godot.natvis")
 
+if env["dlss_community"]:
+    import dlss_community_builders
+
+    runtime = env.CommandNoCache(
+        [
+            "#drivers/d3d12/dlss_community.gen.h",
+            "#bin/nvngx_dlss.dll",
+            "#bin/dlss_community/nvngx.dll_dlssnr.dll",
+            "#bin/dlss_community/nvngx_dlssnr.dll",
+        ],
+        ["#misc/utility/dlssnr_community.cpp", "dlss_community_builders.py"],
+        env.Run(dlss_community_builders.build_runtime, "Preparing optional DLSS community runtime ..."),
+    )
+    env.Precious(runtime)
+    env.Requires(prog, runtime)
+
 # Build console wrapper app.
 if env["windows_subsystem"] == "gui":
     if env.editor_build:

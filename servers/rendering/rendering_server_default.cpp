@@ -113,6 +113,9 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 
 	GodotProfileZoneGrouped(_profile_zone, "rasterizer->end_frame");
 	RSG::rasterizer->end_frame(p_swap_buffers);
+#ifdef GODOT_NGX_ENABLED
+	_publish_dlss_neural_rendering_status();
+#endif
 
 #ifndef XR_DISABLED
 	if (xr_server != nullptr) {
@@ -294,9 +297,9 @@ void RenderingServerDefault::finish() {
 		command_queue.push(this, &RenderingServerDefault::_thread_exit);
 		if (server_task_id != WorkerThreadPool::INVALID_TASK_ID) {
 			WorkerThreadPool::get_singleton()->wait_for_task_completion(server_task_id);
-			server_task_id = WorkerThreadPool::INVALID_TASK_ID;
 		}
-		server_thread = Thread::MAIN_ID;
+		// The display server destroys the main RD on the main thread after the render task exits.
+		_assign_mt_ids(WorkerThreadPool::INVALID_TASK_ID);
 	} else {
 		_finish();
 	}
@@ -404,7 +407,6 @@ void RenderingServerDefault::_assign_mt_ids(WorkerThreadPool::TaskID p_pump_task
 #ifdef RD_ENABLED
 	RenderingDevice *rd = RenderingDevice::get_singleton();
 	if (rd) {
-		// This is needed because the main RD is created on the main thread.
 		rd->make_current();
 	}
 #endif // RD_ENABLED

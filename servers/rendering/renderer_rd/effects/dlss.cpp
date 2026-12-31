@@ -54,46 +54,39 @@ DLSSEffect::DLSSEffect() {
 void DLSSEffect::_callback(RDD *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {
 	Dispatch *args = static_cast<Dispatch *>(p_userdata);
 	ID3D12Resource **textures = args->textures;
-	static_cast<RenderingDeviceDriverD3D12 *>(p_driver)->dlss_evaluate(p_command_buffer, textures[0], textures[1], textures[2], textures[3], args->jitter, args->reset, textures[4]);
+	static_cast<RenderingDeviceDriverD3D12 *>(p_driver)->dlss_evaluate(p_command_buffer, textures[0], textures[1], textures[2], textures[3], args->jitter, args->reset, args->pass, textures[4], args->settings);
 	args->owner->dispatches.free(args);
 }
 
-bool DLSSEffect::_dispatch(const RenderDataRD *p_data, CopyEffects &p_copy, RID p_color, RID p_mask) {
+bool DLSSEffect::_dispatch(const RenderDataRD *p_data, CopyEffects &p_copy, Size2i p_size, RID p_color, RID p_depth, RID p_motion, RID p_output, int p_pass, RID p_mask, const RenderingServerTypes::DLSSNRSettings &p_settings) {
 	RD *rd = RD::get_singleton();
-	RenderSceneBuffersRD *rb = p_data->render_buffers.ptr();
-	const Size2i size = rb->get_internal_size();
-	const Rect2i rect(Point2i(), size);
-	const bool neural = p_mask.is_valid();
-	const RID output = rb->create_texture(SNAME("DLSS"), SNAME("output"), RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT);
-	ERR_FAIL_COND_V(output.is_null(), false);
-
+	ERR_FAIL_COND_V(p_output.is_null(), false);
 	RD::CallbackResource resources[] = {
 		{ p_color, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
-		{ rb->get_depth_texture(), RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
-		{ rb->get_velocity_buffer(false), RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
-		{ output, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE },
+		{ p_depth, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+		{ p_motion, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+		{ p_output, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE },
 		{ p_mask, RD::CALLBACK_RESOURCE_TYPE_TEXTURE, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
 	};
-	const uint32_t count = neural ? 5 : 4;
+	const uint32_t count = p_mask.is_valid() ? 5 : 4;
 	Dispatch *args = dispatches.alloc();
 	args->owner = this;
-	args->reset = reset || (neural && last_neural_frame + 1 != last_frame);
-	args->jitter = p_data->scene_data->taa_jitter * Vector2(size) * 0.5f;
+	args->pass = p_pass;
+	args->settings = p_settings;
+	args->reset = reset || (p_pass && last_neural_frame + 1 != last_frame);
+	args->jitter = p_data->scene_data->taa_jitter * Vector2(p_size) * 0.5f;
 	for (uint32_t i = 0; i < count; i++) {
 		args->textures[i] = reinterpret_cast<ID3D12Resource *>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE, resources[i].rid));
 	}
 
 	// Callback execution is deferred. If NGX declines the frame, copy back this frame, never stale history.
-	rd->draw_command_begin_label(neural ? Span<char>("DLSS 5 Neural Rendering") : Span<char>("NVIDIA DLAA"));
-	p_copy.copy_to_rect(p_color, output, rect);
+	rd->draw_command_begin_label(p_pass ? Span<char>("DLSS 5 Neural Rendering") : Span<char>("NVIDIA DLAA"));
+	p_copy.copy_to_rect(p_color, p_output, Rect2i(Point2i(), p_size));
+	RENDER_TIMESTAMP(p_pass ? "DLSS Neural Rendering" : "NVIDIA DLAA");
 	const Error err = rd->driver_callback_add(_callback, args, VectorView<RD::CallbackResource>(resources, count));
+	RENDER_TIMESTAMP(p_pass ? "DLSS Neural Rendering Resolve" : "NVIDIA DLAA Resolve");
 	if (err != OK) {
 		dispatches.free(args);
-	} else if (neural) {
-		const RID framebuffer = TextureStorage::get_singleton()->render_target_get_rd_framebuffer(rb->get_render_target());
-		p_copy.copy_to_fb_rect(output, framebuffer, rect, false, false, false, false, RID(), false, true);
-	} else {
-		p_copy.copy_to_rect(output, p_color, rect);
 	}
 	rd->draw_command_end_label();
 	return err == OK;
@@ -123,9 +116,12 @@ bool DLSSEffect::process_dlaa(const RenderDataRD *p_data, CopyEffects &p_copy) {
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	const RID color = rb->get_internal_texture();
 	reset = last_color != color || last_camera != main_view->camera || last_frame + 1 != frame;
-	if (!_dispatch(p_data, p_copy, color)) {
+	const Size2i size = rb->get_internal_size();
+	const RID output = rb->create_texture(SNAME("DLSS"), SNAME("output"), RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT);
+	if (!_dispatch(p_data, p_copy, size, color, rb->get_depth_texture(), rb->get_velocity_buffer(false), output)) {
 		return false;
 	}
+	p_copy.copy_to_rect(output, color, Rect2i(Point2i(), size));
 	last_color = color;
 	last_camera = main_view->camera;
 	last_frame = frame;
@@ -133,7 +129,8 @@ bool DLSSEffect::process_dlaa(const RenderDataRD *p_data, CopyEffects &p_copy) {
 }
 
 void DLSSEffect::process_neural_rendering(const RenderDataRD *p_data, CopyEffects &p_copy) {
-	if (mode != 2) {
+	RS *rs = RS::get_singleton();
+	if (!rs->is_dlss_neural_rendering_enabled()) {
 		return;
 	}
 	RenderSceneBuffersRD *rb = p_data->render_buffers.ptr();
@@ -144,23 +141,82 @@ void DLSSEffect::process_neural_rendering(const RenderDataRD *p_data, CopyEffect
 		WARN_PRINT_ONCE("DLSS Neural Rendering requires SDR and no 2D MSAA. Keeping DLAA.");
 		return;
 	}
-	if (!static_cast<RenderingDeviceDriverD3D12 *>(RD::get_singleton()->get_device_driver())->dlss_nr_available()) {
+	const Size2i native_size = rb->get_internal_size();
+	Size2i work_size;
+	bool needs_mask = false;
+	RD *rd = RD::get_singleton();
+	RenderingServerTypes::DLSSNRSettings settings = rs->get_dlss_neural_rendering_settings();
+	if (!static_cast<RenderingDeviceDriverD3D12 *>(rd->get_device_driver())->dlss_nr_available(native_size, rs->get_dlss_neural_rendering_resolution(), work_size, needs_mask, settings.passes)) {
 		return;
 	}
 
-	const bool init_mask = !rb->has_texture(SNAME("DLSS"), SNAME("control_mask"));
-	const RID mask = rb->create_texture(SNAME("DLSS"), SNAME("control_mask"), RD::DATA_FORMAT_R8G8B8A8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT);
-	ERR_FAIL_COND(mask.is_null());
-	if (init_mask) {
-		const Error err = RD::get_singleton()->texture_clear(mask, Color(1, 1, 1, 1), 0, 1, 0, 1);
-		if (err != OK) {
-			rb->clear_context(SNAME("DLSS"));
+	RENDER_TIMESTAMP("DLSS Neural Rendering Prepare");
+	const StringName &scope = SNAME("DLSS_NR");
+	if (last_work_size != work_size) {
+		rb->clear_context(scope);
+		last_work_size = work_size;
+	}
+	const auto work_texture = [&](const StringName &p_name, RD::DataFormat p_format) {
+		return rb->create_texture(scope, p_name, p_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, work_size);
+	};
+	const RID original = storage->render_target_get_rd_texture(target);
+	RID input = original;
+	RID depth = rb->get_depth_texture();
+	RID motion = rb->get_velocity_buffer(false);
+	const bool scaled = work_size != native_size;
+	if (scaled) {
+		input = work_texture(SNAME("color"), RD::DATA_FORMAT_R16G16B16A16_SFLOAT);
+		const RID small_depth = work_texture(SNAME("depth"), RD::DATA_FORMAT_R32_SFLOAT);
+		const RID small_motion = work_texture(SNAME("motion"), RD::DATA_FORMAT_R16G16_SFLOAT);
+		ERR_FAIL_COND(input.is_null() || small_depth.is_null() || small_motion.is_null());
+		if (!compositor.prepare(original, depth, motion, input, small_depth, small_motion, work_size)) {
+			return;
+		}
+		depth = small_depth;
+		motion = small_motion;
+	}
+
+	RID mask;
+	if (needs_mask) {
+		const bool init_mask = !rb->has_texture(scope, SNAME("control_mask"));
+		mask = rb->create_texture(scope, SNAME("control_mask"), RD::DATA_FORMAT_R8G8B8A8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, work_size);
+		ERR_FAIL_COND(mask.is_null());
+		if (init_mask && rd->texture_clear(mask, Color(1, 1, 1, 1), 0, 1, 0, 1) != OK) {
+			rb->clear_context(scope);
 			return;
 		}
 	}
-	if (_dispatch(p_data, p_copy, storage->render_target_get_rd_texture(target), mask)) {
-		last_neural_frame = last_frame;
+
+	const float intensity = rs->get_dlss_neural_rendering_intensity();
+	const float color = rs->get_dlss_neural_rendering_color_strength();
+	const float detail = rs->get_dlss_neural_rendering_detail_strength();
+	const int debug = rs->get_dlss_neural_rendering_debug();
+	// DLAA's scratch image is no longer needed after tonemapping. Use it directly
+	// for native NR, or as the destination of the full-resolution composite.
+	const RID resolved = rb->get_texture(SNAME("DLSS"), SNAME("output"));
+	const bool direct = !scaled && (debug == 3 || (debug == 0 && intensity == 1 && color == 1 && detail == 1));
+	const RID output = direct ? resolved : work_texture(SNAME("output"), RD::DATA_FORMAT_R16G16B16A16_SFLOAT);
+	// Keep the original work image for the final residual. Each RD callback
+	// declares the previous pass's output as an SRV, ordering the UAV writes.
+	const RID scratch = settings.passes > 1 ? work_texture(SNAME("scratch"), RD::DATA_FORMAT_R16G16B16A16_SFLOAT) : RID();
+	RID source = input;
+	for (int pass = 1; pass <= settings.passes; pass++) {
+		const RID destination = (settings.passes - pass) % 2 == 0 ? output : scratch;
+		if (!_dispatch(p_data, p_copy, work_size, source, depth, motion, destination, pass, mask, settings)) {
+			return;
+		}
+		source = destination;
 	}
+	last_neural_frame = last_frame;
+	if (debug == 2 || (debug != 3 && (intensity == 0 || (color == 0 && detail == 0)))) {
+		return; // Keep evaluating history for a live comparison, but leave the original intact.
+	}
+	if (!direct && !compositor.resolve(original, input, output, resolved, native_size, intensity, color, detail, debug)) {
+		return;
+	}
+	const RID framebuffer = storage->render_target_get_rd_framebuffer(target);
+	p_copy.copy_to_fb_rect(resolved, framebuffer, Rect2i(Point2i(), native_size), false, false, false, false, RID(), false, true);
+	RENDER_TIMESTAMP("DLSS Neural Rendering End");
 }
 
 } // namespace RendererRD

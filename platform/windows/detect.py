@@ -976,8 +976,8 @@ def configure_ngx(env: "SConsEnvironment"):
     if env["arch"] != "x86_64" or not env.msvc or env["use_llvm"]:
         print_error("`ngx_sdk` requires x86_64 MSVC (`arch=x86_64 use_mingw=no use_llvm=no`).")
         sys.exit(255)
-    if env["use_static_cpp"] or env["debug_crt"]:
-        print_error("`nvsdk_ngx_d.lib` requires the /MD runtime (`use_static_cpp=no debug_crt=no`).")
+    if env["debug_crt"]:
+        print_error("`ngx_sdk` requires the release CRT (`debug_crt=no`).")
         sys.exit(255)
 
     sdk = Path(env["ngx_sdk"])
@@ -986,7 +986,7 @@ def configure_ngx(env: "SConsEnvironment"):
         sys.exit(255)
 
     nr_include = Path(env["ngx_nr_include"] or sdk).resolve()
-    library = sdk / "libs" / "nvsdk_ngx_d.lib"
+    library = sdk / "libs" / ("nvsdk_ngx_s.lib" if env["use_static_cpp"] else "nvsdk_ngx_d.lib")
     for file in (
         sdk / "nvsdk_ngx.h",
         sdk / "nvsdk_ngx_defs.h",
@@ -1000,6 +1000,8 @@ def configure_ngx(env: "SConsEnvironment"):
             sys.exit(255)
 
     env.Append(CPPDEFINES=["GODOT_NGX_ENABLED"], CPPPATH=[str(sdk), str(nr_include)], LIBS=[env.File(str(library))])
+    if env["dlss_community"]:
+        env.Append(CPPDEFINES=["GODOT_DLSS_COMMUNITY_ENABLED"])
 
 
 def configure(env: "SConsEnvironment"):

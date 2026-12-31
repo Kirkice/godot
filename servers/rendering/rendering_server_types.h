@@ -216,6 +216,21 @@ inline Rect2 get_splash_stretched_screen_rect(const Size2 &p_image_size, const S
 
 /* RENDERING METHOD */
 
+struct DLSSNRSettings {
+	static constexpr int MAX_PASSES = 3;
+	int passes = 1;
+	float intensity = 1.0f;
+	float local_structure = 0.7f;
+	float local_tone = 0.3f;
+	float skin_structure = 0.5f;
+	bool auto_mask = true;
+
+	bool same_model(const DLSSNRSettings &p_other) const {
+		return intensity == p_other.intensity && local_structure == p_other.local_structure && local_tone == p_other.local_tone &&
+				skin_structure == p_other.skin_structure && auto_mask == p_other.auto_mask;
+	}
+};
+
 struct RenderInfo {
 	int info[RSE::VIEWPORT_RENDER_INFO_TYPE_MAX][RSE::VIEWPORT_RENDER_INFO_MAX] = {};
 };
