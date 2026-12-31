@@ -4,6 +4,13 @@ function(gcrs_add_server)
   if(NOT TARGET cycles OR WITH_BLENDER)
     message(FATAL_ERROR "GCRS requires standalone Cycles")
   endif()
+  # Blender 5.4's standalone build adds guardedalloc without its profile dependency.
+  if(TARGET bf_intern_guardedalloc AND NOT TARGET bf::intern::profile)
+    # DEFER cannot add a subdirectory. Expose Blender's header-only target directly.
+    add_library(bf::intern::profile INTERFACE IMPORTED GLOBAL)
+    target_include_directories(bf::intern::profile INTERFACE "${CMAKE_SOURCE_DIR}/intern/profile")
+    target_link_libraries(bf::intern::profile INTERFACE bf::dependencies::optional::tracy_client)
+  endif()
   if(WIN32)
     if(NOT WITH_CYCLES_DEVICE_CUDA OR NOT TARGET cycles_kernel_cuda OR NOT TARGET cycles_kernel_optix)
       message(FATAL_ERROR "GCRS requires the CUDA toolkit and OptiX SDK with precompiled kernels")
