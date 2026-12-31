@@ -190,8 +190,8 @@ void CyclesEditorPlugin::_create_surface_window() {
 		grid->add_child(p_control);
 	};
 	surface_mode = memnew(OptionButton);
-	surface_mode->add_item("Full Diffuse");
-	surface_mode->add_item("Full Combined");
+	surface_mode->add_item(TTR("Full Diffuse"));
+	surface_mode->add_item(TTR("Full Combined"));
 	field(surface_mode, "SurfaceMode", TTR("Mode"));
 	surface_camera = memnew(OptionButton);
 	surface_camera->set_fit_to_longest_item(false);

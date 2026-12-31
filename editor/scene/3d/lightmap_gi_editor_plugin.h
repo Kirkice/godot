@@ -34,6 +34,7 @@
 
 struct EditorProgress;
 class EditorFileDialog;
+class LightmapGI;
 
 class LightmapGIEditorPlugin : public EditorPlugin {
 	GDCLASS(LightmapGIEditorPlugin, EditorPlugin);
@@ -60,5 +61,6 @@ public:
 	virtual bool handles(Object *p_object) const override;
 	virtual void make_visible(bool p_visible) override;
 
+	bool bake_selected(LightmapGI *p_lightmap);
 	LightmapGIEditorPlugin();
 };

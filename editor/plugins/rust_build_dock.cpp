@@ -35,6 +35,7 @@
 #include "core/object/callable_mp.h"
 #include "editor/editor_interface.h"
 #include "editor/editor_string_names.h"
+#include "editor/inspector/editor_property_name_processor.h"
 #include "editor/run/editor_run_bar.h"
 #include "editor/script/script_editor_base.h"
 #include "editor/script/script_editor_plugin.h"
@@ -49,6 +50,10 @@
 
 RustBuildDock::RustBuildDock(const Callable &p_action, const Callable &p_toggle) {
 	set_name("Rust");
+	set_layout_key(get_name());
+	// Some locales already translate "Build" in the property catalog.
+	const String build_title = TTR("Build");
+	set_title(build_title == "Build" ? EditorPropertyNameProcessor::get_singleton()->translate_group_name(build_title) : build_title);
 	set_default_slot(DOCK_SLOT_BOTTOM);
 	set_available_layouts(DOCK_LAYOUT_HORIZONTAL | DOCK_LAYOUT_FLOATING);
 	VBoxContainer *layout = memnew(VBoxContainer);

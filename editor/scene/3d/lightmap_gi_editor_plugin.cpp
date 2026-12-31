@@ -147,6 +147,14 @@ void LightmapGIEditorPlugin::_bake_select_file(const String &p_file) {
 	}
 }
 
+bool LightmapGIEditorPlugin::bake_selected(LightmapGI *p_lightmap) {
+	if (p_lightmap->get_instance_id() != lightmap_id || bake->is_disabled()) {
+		return false;
+	}
+	_bake();
+	return true;
+}
+
 void LightmapGIEditorPlugin::_bake() {
 	_bake_select_file("");
 }

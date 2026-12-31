@@ -36,6 +36,7 @@ class CheckBox;
 class ConfirmationDialog;
 class Label;
 class LineEdit;
+class MenuButton;
 class OptionButton;
 class RustBuildDock;
 class TextEdit;
@@ -46,6 +47,7 @@ class RustEditorPlugin : public EditorPlugin {
 
 	static RustEditorPlugin *singleton;
 	PopupMenu *menu = nullptr;
+	MenuButton *build_menu = nullptr;
 	RustBuildDock *build_dock = nullptr;
 	Timer *reload_timer = nullptr;
 	bool reload_pending = false;
@@ -98,7 +100,8 @@ class RustEditorPlugin : public EditorPlugin {
 	void _build_script(ObjectID p_target, ObjectID p_scene, const String &p_class, const String &p_autoload);
 	void _script_built(const Dictionary &p_result, const String &p_error, ObjectID p_target, ObjectID p_scene, const String &p_class, const String &p_autoload);
 	void _popup_dialog(AcceptDialog *p_dialog, const Size2i &p_size);
-	void _refresh_menu();
+	void _update_build_menu_icon();
+	void _refresh_menu(PopupMenu *p_menu);
 	void _dock_action(const String &p_action);
 	void _toggle_reload(bool p_enabled);
 	void _reload_saved();

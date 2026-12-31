@@ -4911,11 +4911,14 @@ void Node3DEditorViewport::_toggle_camera_preview(bool p_activate) {
 		pilot_preview_enabled = false;
 		pilot_camera->set_pressed(false);
 
-		_apply_camera_transform_to_cursor();
-		view_3d_controller->update_camera(0);
-		last_camera_transform = camera->get_global_transform();
-
-		surface->queue_redraw();
+		// On shutdown the editor viewport can leave the tree before the scene
+		// camera emits tree_exiting. Only a live editor camera needs resyncing.
+		if (camera->is_inside_tree()) {
+			_apply_camera_transform_to_cursor();
+			view_3d_controller->update_camera(0);
+			last_camera_transform = camera->get_global_transform();
+			surface->queue_redraw();
+		}
 
 	} else {
 		previewing = preview;
@@ -6966,13 +6969,14 @@ Node3DEditorViewport::Node3DEditorViewport(Node3DEditor *p_spatial_editor, int p
 	surface->connect(SceneStringName(focus_entered), callable_mp(this, &Node3DEditorViewport::_surface_focus_enter));
 	surface->connect(SceneStringName(focus_exited), callable_mp(this, &Node3DEditorViewport::_surface_focus_exit));
 
-	VBoxContainer *vbox = memnew(VBoxContainer);
-	surface->add_child(vbox);
-	vbox->set_offset(SIDE_LEFT, 10 * EDSCALE);
-	vbox->set_offset(SIDE_TOP, 10 * EDSCALE);
+	top_left_vbox = memnew(VBoxContainer);
+	top_left_vbox->set_mouse_filter(MOUSE_FILTER_IGNORE);
+	surface->add_child(top_left_vbox);
+	top_left_vbox->set_offset(SIDE_LEFT, 10 * EDSCALE);
+	top_left_vbox->set_offset(SIDE_TOP, 10 * EDSCALE);
 
 	HBoxContainer *hbox = memnew(HBoxContainer);
-	vbox->add_child(hbox);
+	top_left_vbox->add_child(hbox);
 
 	view_display_menu = memnew(MenuButton);
 	view_display_menu->set_flat(false);
@@ -7124,7 +7128,7 @@ Node3DEditorViewport::Node3DEditorViewport(Node3DEditor *p_spatial_editor, int p
 	follow_mode = memnew(Button);
 	follow_mode->set_tooltip_text(TTR("Click to stop following this node as it moves."));
 	follow_mode->hide();
-	vbox->add_child(follow_mode);
+	top_left_vbox->add_child(follow_mode);
 	follow_mode->connect(SceneStringName(pressed), callable_mp(this, &Node3DEditorViewport::_disable_follow_mode));
 
 	preview_camera = memnew(CheckBox);
@@ -7132,7 +7136,7 @@ Node3DEditorViewport::Node3DEditorViewport(Node3DEditor *p_spatial_editor, int p
 	preview_camera->set_tooltip_text(TTRC("Preview through the selected camera.\nHold Shift while clicking to also enable Pilot mode."));
 	// Using Control even on macOS to avoid conflict with Quick Open shortcut.
 	preview_camera->set_shortcut(ED_SHORTCUT("spatial_editor/toggle_camera_preview", TTRC("Toggle Camera Preview"), KeyModifierMask::CTRL | Key::P));
-	vbox->add_child(preview_camera);
+	top_left_vbox->add_child(preview_camera);
 	preview_camera->set_h_size_flags(SIZE_SHRINK_BEGIN);
 	preview_camera->set_theme_type_variation("CheckBoxNoIconTintNoDim");
 	preview_camera->hide();
@@ -7142,7 +7146,7 @@ Node3DEditorViewport::Node3DEditorViewport(Node3DEditor *p_spatial_editor, int p
 	pilot_camera->set_text(TTRC("Pilot"));
 	pilot_camera->set_tooltip_text(TTRC("Enable pilot mode for the preview camera.\nAllows WASD movement and mouse look when in preview mode."));
 	pilot_camera->set_shortcut(ED_SHORTCUT("spatial_editor/toggle_pilot_preview", TTRC("Toggle Pilot Mode in Preview")));
-	vbox->add_child(pilot_camera);
+	top_left_vbox->add_child(pilot_camera);
 	pilot_camera->set_h_size_flags(SIZE_SHRINK_BEGIN);
 	pilot_camera->set_theme_type_variation("CheckBoxNoIconTintNoDim");
 	pilot_camera->hide();
@@ -7201,7 +7205,7 @@ Node3DEditorViewport::Node3DEditorViewport(Node3DEditor *p_spatial_editor, int p
 	bottom_center_vbox->add_child(zoom_limit_label);
 
 	tooltip_panel = memnew(RichTextLabel);
-	vbox->add_child(tooltip_panel);
+	top_left_vbox->add_child(tooltip_panel);
 	tooltip_panel->hide();
 	tooltip_panel->set_h_grow_direction(GROW_DIRECTION_BEGIN);
 	tooltip_panel->set_v_grow_direction(GROW_DIRECTION_BEGIN);

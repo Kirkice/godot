@@ -181,6 +181,7 @@ struct CyclesClient::Impl {
 	Ref<Image> frame;
 	gcrs::RenderSettings frame_settings;
 	Ref<Image> preview;
+	uint32_t preview_samples = 0;
 	bool viewport = false;
 	bool preview_failed = false;
 
@@ -246,6 +247,7 @@ struct CyclesClient::Impl {
 		bake_prefix = 0;
 		bake_cache.discard();
 		preview.unref();
+		preview_samples = 0;
 		viewport = false;
 		preview_failed = false;
 		snapshot = {};
@@ -441,6 +443,7 @@ struct CyclesClient::Impl {
 					return;
 				}
 				preview = Image::create_from_data(settings.width, settings.height, false, Image::FORMAT_RGBAH, pixels);
+				preview_samples = p_message.samples;
 				progress = p_message.progress / 10000.0f;
 				status = vformat("Cycles | %d x %d | %d spp | %s", settings.width, settings.height, p_message.samples, transfer_status);
 			} return;
@@ -489,12 +492,14 @@ struct CyclesClient::Impl {
 				status = scene_id == 1 ? String("Render finished") : "Render finished | " + transfer_status;
 			} break;
 			case Type::CANCELED:
+				preview_samples = 0;
 				progress = 0;
 				status = "Render canceled";
 				break;
 			case Type::FAILED:
 				// The server may have rejected a snapshot before committing it.
 				preview_failed = viewport;
+				preview_samples = 0;
 				preview.unref();
 				snapshot = {};
 				progress = 0;
@@ -685,6 +690,10 @@ Ref<Image> CyclesClient::take_preview() {
 	return std::move(impl->preview);
 }
 
+uint32_t CyclesClient::get_preview_samples() const {
+	return impl->preview_samples;
+}
+
 bool CyclesClient::preview_failed() const {
 	return impl->preview_failed;
 }
@@ -745,6 +754,7 @@ void CyclesClient::render_scene(uint32_t p_device, uint32_t p_samples, Node *p_r
 	}
 	impl->viewport = p_mode != Mode::STILL;
 	impl->preview_failed = false;
+	impl->preview_samples = 0;
 	impl->preview.unref();
 	impl->active_job = ++impl->last_job;
 	impl->progress = 0;
@@ -878,6 +888,21 @@ CyclesClient::State CyclesClient::get_state() const {
 
 const Vector<CyclesClient::Device> &CyclesClient::get_devices() const {
 	return impl->devices;
+}
+
+const char *CyclesClient::get_device_backend(uint32_t p_device) {
+	switch (p_device) {
+		case gcrs::CPU:
+			return "CPU";
+		case gcrs::METAL:
+			return "Metal";
+		case gcrs::CUDA:
+			return "CUDA";
+		case gcrs::OPTIX:
+			return "OptiX";
+		default:
+			ERR_FAIL_V_MSG("", "Unknown Cycles render device.");
+	}
 }
 
 float CyclesClient::get_progress() const {

@@ -1,19 +1,27 @@
 #include "cycles_editor_plugin.h"
 #include "cycles_viewport.h"
 
+#include "core/config/engine.h"
 #include "core/io/file_access.h"
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
 #include "editor/docks/editor_dock.h"
 #include "editor/editor_interface.h"
+#include "editor/editor_node.h"
+#include "editor/editor_string_names.h"
 #include "editor/gui/editor_file_dialog.h"
+#include "editor/run/editor_run_bar.h"
+#include "editor/scene/3d/lightmap_gi_editor_plugin.h"
+#include "editor/scene/3d/node_3d_editor_plugin.h"
+#include "editor/scene/3d/node_3d_editor_viewport.h"
 #include "editor/settings/editor_settings.h"
 #include "editor/themes/editor_scale.h"
 #include "scene/3d/camera_3d.h"
+#include "scene/3d/lightmap_gi.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/button.h"
-#include "scene/gui/check_box.h"
-#include "scene/gui/grid_container.h"
+#include "scene/gui/check_button.h"
+#include "scene/gui/foldable_container.h"
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
 #include "scene/gui/option_button.h"
@@ -23,11 +31,39 @@
 #include "scene/gui/texture_rect.h"
 #include "scene/main/window.h"
 #include "scene/resources/image_texture.h"
+#include "scene/resources/style_box_flat.h"
 
 #include "protocol/gcrs.h"
 #include "protocol/render.h"
 
 #include "cycles_settings.h"
+
+// A server session owns a single scene snapshot, active job and preview buffer.
+// Reuse the dock's session for view 0; only visible splits need extra workers.
+struct CyclesLivePreview {
+	struct View {
+		CyclesViewport preview;
+		CyclesClient *worker = nullptr;
+
+		explicit View(unsigned int p_index) :
+				preview(p_index) {}
+		~View() {
+			if (worker) {
+				memdelete(worker);
+			}
+		}
+	};
+
+	View *views[Node3DEditor::VIEWPORTS_COUNT] = {};
+
+	~CyclesLivePreview() {
+		for (View *view : views) {
+			if (view) {
+				memdelete(view);
+			}
+		}
+	}
+};
 
 static String get_default_server_path() {
 	String dir = OS::get_singleton()->get_executable_path().get_base_dir();
@@ -49,13 +85,19 @@ static String get_default_server_path() {
 void CyclesEditorPlugin::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
+			if (Engine::get_singleton()->is_recovery_mode_hint()) {
+				return;
+			}
 			client = memnew(CyclesClient);
 			_create_dock();
+			_create_toolbar();
 			_create_offline_window();
 			_create_surface_window();
 			_create_animation_window();
 			_refresh(true);
 			add_dock(dock);
+			dock->connect("visibility_changed", callable_mp(this, &CyclesEditorPlugin::_on_dock_visibility_changed), CONNECT_DEFERRED);
+			callable_mp(this, &CyclesEditorPlugin::_on_dock_visibility_changed).call_deferred();
 		} break;
 		case NOTIFICATION_PROCESS: {
 			client->poll();
@@ -64,19 +106,13 @@ void CyclesEditorPlugin::_notification(int p_what) {
 			}
 			_refresh();
 			if (live && state != CyclesClient::STARTING) {
-				if (state == CyclesClient::FAILED || state == CyclesClient::OFFLINE || state == CyclesClient::STOPPING ||
-						!live->update(*client, device->get_selected_id(), samples->get_value(), bounces->get_value(), denoise->is_pressed(), threshold->get_value(), exposure->get_value(), transform->get_selected() == 1)) {
-					const bool local_error = client->get_status() != last_status;
-					_toggle_live(false);
-					if (local_error) {
-						_set_status(client->get_status());
-					}
-				} else {
-					_refresh();
-				}
+				_update_live();
 			}
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			if (!client) {
+				return;
+			}
 			set_process(false);
 			if (animation_job) {
 				_finish_animation(TTR("Animation canceled."));
@@ -85,6 +121,9 @@ void CyclesEditorPlugin::_notification(int p_what) {
 				memdelete(live);
 				live = nullptr;
 			}
+			EditorRunBar::get_singleton()->disconnect("theme_changed", callable_mp(this, &CyclesEditorPlugin::_update_toolbar_theme));
+			memdelete(live_button);
+			live_button = nullptr;
 			EditorSettings::get_singleton()->disconnect("settings_changed", callable_mp(this, &CyclesEditorPlugin::_load_path));
 			remove_dock(dock);
 			memdelete(dock);
@@ -97,135 +136,258 @@ void CyclesEditorPlugin::_notification(int p_what) {
 	}
 }
 
+void CyclesEditorPlugin::_create_toolbar() {
+	EditorRunBar *run_bar = EditorRunBar::get_singleton();
+	HBoxContainer *buttons = run_bar->get_buttons_container();
+	live_button = memnew(Button);
+	live_button->set_name("Live3D");
+	live_button->set_theme_type_variation("RunBarButton");
+	live_button->set_focus_mode(Control::FOCUS_ACCESSIBILITY);
+	live_button->set_accessibility_name(TTR("Cycles Preview"));
+	live_button->set_tooltip_text(TTR("Toggle Cycles path tracing in all 3D viewports."));
+	live_button->set_toggle_mode(true);
+	live_button->set_button_mask(MouseButtonMask::LEFT);
+	live_button->connect("toggled", callable_mp(this, &CyclesEditorPlugin::_toggle_live));
+	buttons->add_child(live_button);
+	buttons->move_child(live_button, buttons->get_child(0)->get_name() == SNAME("RustBuildMenu") ? 1 : 0);
+	run_bar->connect("theme_changed", callable_mp(this, &CyclesEditorPlugin::_update_toolbar_theme));
+	_update_toolbar_theme();
+}
+
+void CyclesEditorPlugin::_update_toolbar_theme() {
+	live_button->set_button_icon(live_button->get_editor_theme_icon(SNAME("Cycles")));
+	const Color accent = live_button->get_theme_color(SNAME("accent_color"), EditorStringName(Editor));
+	Ref<StyleBoxFlat> active;
+	active.instantiate();
+	active->set_corner_radius_all(4 * EDSCALE);
+	active->set_content_margin_all(0);
+	active->set_bg_color(accent * Color(1, 1, 1, 0.2f));
+	live_button->add_theme_style_override("pressed", active);
+	live_button->add_theme_style_override("hover_pressed", active);
+	live_button->add_theme_color_override("icon_pressed_color", accent);
+	live_button->add_theme_color_override("icon_hover_pressed_color", accent);
+	for (Button *tab : tabs) {
+		tab->add_theme_style_override("pressed", active);
+		tab->add_theme_style_override("hover_pressed", active);
+		tab->add_theme_color_override("font_pressed_color", accent);
+		tab->add_theme_color_override("font_hover_pressed_color", accent);
+	}
+}
+namespace {
+VBoxContainer *cycles_section(VBoxContainer *p_parent, const String &p_title, const StringName &p_icon) {
+	FoldableContainer *section = memnew(FoldableContainer(p_title));
+	p_parent->add_child(section);
+	const Ref<Theme> theme = EditorNode::get_singleton()->get_editor_theme();
+	section->add_theme_font_override("font", theme->get_font(SNAME("bold"), EditorStringName(EditorFonts)));
+	TextureRect *icon = memnew(TextureRect);
+	icon->set_texture(theme->get_icon(p_icon, EditorStringName(EditorIcons)));
+	icon->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
+	icon->set_stretch_mode(TextureRect::STRETCH_KEEP_CENTERED);
+	section->add_title_bar_control(icon);
+	VBoxContainer *body = memnew(VBoxContainer);
+	section->add_child(body);
+	return body;
+}
+
+void cycles_field(VBoxContainer *p_parent, Control *p_control, const String &p_name, const String &p_title) {
+	HBoxContainer *row = memnew(HBoxContainer);
+	p_parent->add_child(row);
+	Label *label = memnew(Label(p_title));
+	label->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
+	label->set_tooltip_text(p_title);
+	label->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	label->set_stretch_ratio(0.8);
+	row->add_child(label);
+	p_control->set_name(p_name);
+	p_control->set_accessibility_name(p_title);
+	p_control->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	row->add_child(p_control);
+}
+
+OptionButton *cycles_choice(VBoxContainer *p_parent, const String &p_name, const String &p_title) {
+	OptionButton *choice = memnew(OptionButton);
+	choice->set_fit_to_longest_item(false);
+	choice->set_clip_text(true);
+	cycles_field(p_parent, choice, p_name, p_title);
+	return choice;
+}
+
+SpinBox *cycles_number(VBoxContainer *p_parent, const String &p_name, const String &p_title, double p_min, double p_max, double p_step, double p_value) {
+	SpinBox *field = memnew(SpinBox);
+	field->set_min(p_min);
+	field->set_max(p_max);
+	field->set_step(p_step);
+	field->set_value(p_value);
+	field->get_line_edit()->set_accessibility_name(p_title);
+	cycles_field(p_parent, field, p_name, p_title);
+	return field;
+}
+
+Button *cycles_action(Control *p_parent, const String &p_name, const String &p_title, const Callable &p_action) {
+	Button *button = memnew(Button(p_title));
+	button->set_name(p_name);
+	button->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	button->connect("pressed", p_action);
+	p_parent->add_child(button);
+	return button;
+}
+} // namespace
+
 void CyclesEditorPlugin::_create_dock() {
 	dock = memnew(EditorDock);
 	dock->set_name("Cycles");
-	dock->set_default_slot(EditorDock::DOCK_SLOT_BOTTOM);
-	dock->set_available_layouts(EditorDock::DOCK_LAYOUT_HORIZONTAL | EditorDock::DOCK_LAYOUT_FLOATING);
-
-	HBoxContainer *layout = memnew(HBoxContainer);
+	// Do not restore the previous horizontal control strip into the bottom panel.
+	dock->set_layout_key("CyclesInspector");
+	dock->set_default_slot(EditorDock::DOCK_SLOT_RIGHT_UL);
+	dock->set_icon_name("Cycles");
+	dock->set_force_show_icon(true);
+	VBoxContainer *layout = memnew(VBoxContainer);
 	dock->add_child(layout);
+	HBoxContainer *bar = memnew(HBoxContainer);
+	bar->add_theme_constant_override("separation", EDSCALE);
+	layout->add_child(bar);
+	const String titles[] = { TTR("Preview"), TTR("Render"), TTR("Bake") };
+	const String names[] = { "PreviewTab", "RenderTab", "BakeTab" };
+	Ref<ButtonGroup> group;
+	group.instantiate();
+	ScrollContainer *scroll = memnew(ScrollContainer);
+	scroll->set_v_size_flags(Control::SIZE_EXPAND_FILL);
+	scroll->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+	scroll->set_follow_focus(true);
+	layout->add_child(scroll);
+	VBoxContainer *settings = memnew(VBoxContainer);
+	settings->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	scroll->add_child(settings);
+	VBoxContainer *hardware = cycles_section(settings, TTR("Render Device"), SNAME("Cycles"));
+	device = cycles_choice(hardware, "Device", TTR("Backend"));
+	device->connect("item_selected", callable_mp(this, &CyclesEditorPlugin::_device_selected));
+	device_name = memnew(Label);
+	device_name->set_name("DeviceName");
+	device_name->set_theme_type_variation("SmallHeader");
+	device_name->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
+	hardware->add_child(device_name);
+
+	for (int i = 0; i < 3; i++) {
+		tabs[i] = cycles_action(bar, names[i], titles[i], callable_mp(this, &CyclesEditorPlugin::_select_page).bind(i));
+		tabs[i]->set_toggle_mode(true);
+		tabs[i]->set_button_group(group);
+		tabs[i]->set_custom_minimum_size(Size2(0, 32) * EDSCALE);
+		pages[i] = memnew(VBoxContainer);
+		settings->add_child(pages[i]);
+	}
+	_select_page(0);
+	const gcrs::RenderSettings defaults;
+	VBoxContainer *sampling = cycles_section(pages[0], TTR("Sampling"), SNAME("Curve"));
+	samples = cycles_number(sampling, "Samples", TTR("Max Samples"), 1, gcrs::MAX_SAMPLES, 1, 64);
+	threshold = cycles_number(sampling, "NoiseThreshold", TTR("Noise Threshold"), 0, 1, 0.0001, defaults.noise_threshold);
+	threshold->set_tooltip_text(TTR("Adaptive sampling stops at this noise level. Set to 0 for fixed sampling."));
+	denoise = memnew(CheckButton);
+	denoise->set_pressed(defaults.denoise);
+	cycles_field(sampling, denoise, "Denoise", TTR("Denoise (OIDN)"));
+	VBoxContainer *paths = cycles_section(pages[0], TTR("Light Paths"), SNAME("CurveLinear"));
+	bounces = cycles_number(paths, "Bounces", TTR("Max Bounces"), 0, 128, 1, defaults.bounces);
+	VBoxContainer *display = cycles_section(pages[0], TTR("Color Management"), SNAME("ColorPicker"));
+	exposure = cycles_number(display, "Exposure", TTR("Exposure (EV)"), -20, 20, 0.1, 0);
+	exposure->connect("value_changed", callable_mp(this, &CyclesEditorPlugin::_apply_display).unbind(1));
+	transform = cycles_choice(display, "ViewTransform", TTR("View Transform"));
+	transform->add_item(TTR("Standard sRGB"));
+	transform->add_item(TTR("Filmic (ACES fit)"));
+	transform->connect("item_selected", callable_mp(this, &CyclesEditorPlugin::_apply_display).unbind(1));
+
+	VBoxContainer *camera = cycles_section(pages[1], TTR("Camera"), SNAME("Camera3D"));
+	view = cycles_choice(camera, "View", TTR("View"));
+	view->add_item(TTR("Scene Camera"));
+	view->add_item(TTR("Editor View"));
+	width = cycles_number(camera, "Width", TTR("Width (px)"), 1, gcrs::MAX_DIMENSION, 1, defaults.width);
+	height = cycles_number(camera, "Height", TTR("Height (px)"), 1, gcrs::MAX_DIMENSION, 1, defaults.height);
+	VBoxContainer *quality = cycles_section(pages[1], TTR("Sampling"), SNAME("Curve"));
+	auto shared_number = [quality](SpinBox *p_source, const String &p_name, const String &p_title) {
+		SpinBox *field = memnew(SpinBox);
+		p_source->share(field);
+		field->get_line_edit()->set_accessibility_name(p_title);
+		cycles_field(quality, field, p_name, p_title);
+		return field;
+	};
+	offline_samples = shared_number(samples, "OfflineSamples", TTR("Max Samples"));
+	shared_number(threshold, "OfflineThreshold", TTR("Noise Threshold"));
+	shared_number(bounces, "OfflineBounces", TTR("Max Bounces"));
+	render_denoise = memnew(CheckButton);
+	render_denoise->set_pressed(denoise->is_pressed());
+	denoise->connect("toggled", callable_mp(static_cast<BaseButton *>(render_denoise), &BaseButton::set_pressed_no_signal));
+	render_denoise->connect("toggled", callable_mp(static_cast<BaseButton *>(denoise), &BaseButton::set_pressed_no_signal));
+	cycles_field(quality, render_denoise, "OfflineDenoise", TTR("Denoise (OIDN)"));
+	VBoxContainer *result = cycles_section(pages[1], TTR("Output"), SNAME("Image"));
+	output = cycles_choice(result, "Output", TTR("Render Pass"));
+	const String passes[] = {
+		TTR("Combined"), TTR("Diffuse Direct"), TTR("Diffuse Indirect"), TTR("Glossy Direct"), TTR("Glossy Indirect"),
+		TTR("Transmission Direct"), TTR("Transmission Indirect"), TTR("Emission"), TTR("Environment"), TTR("AO"),
+		TTR("Depth"), TTR("Normal"), TTR("Position"), TTR("Object ID"), TTR("Material ID"), TTR("Denoising Albedo"), TTR("Denoising Normal"),
+	};
+	static_assert(sizeof(passes) / sizeof(passes[0]) == uint32_t(gcrs::Output::Count));
+	for (const String &pass : passes) {
+		output->add_item(pass);
+	}
+	output->connect("item_selected", callable_mp(this, &CyclesEditorPlugin::_select_pass));
+	transparent = memnew(CheckButton);
+	transparent->set_pressed(defaults.transparent);
+	cycles_field(result, transparent, "Transparent", TTR("Transparent Background"));
+	precision = cycles_choice(result, "EXRPrecision", TTR("EXR Precision"));
+	precision->add_item(TTR("Half (16-bit)"));
+	precision->add_item(TTR("Float (32-bit)"));
+	precision->set_tooltip_text(TTR("Save raw linear values. Use Float for depth, IDs and high dynamic range data."));
+	render_scene = cycles_action(pages[1], "RenderScene", TTR("Render Scene"), callable_mp(this, &CyclesEditorPlugin::_render).bind(false));
+	animation_button = cycles_action(pages[1], "AnimationBake", TTR("Render Animation..."), callable_mp(this, &CyclesEditorPlugin::_show_animation_window));
+	HBoxContainer *controls = memnew(HBoxContainer);
+	pages[1]->add_child(controls);
+	pause = cycles_action(controls, "Pause", TTR("Pause"), callable_mp(this, &CyclesEditorPlugin::_toggle_pause));
+	cancel = cycles_action(controls, "Cancel", TTR("Cancel"), callable_mp(this, &CyclesEditorPlugin::_cancel));
 	preview = memnew(TextureRect);
 	preview->set_name("Preview");
 	preview->set_expand_mode(TextureRect::EXPAND_IGNORE_SIZE);
 	preview->set_stretch_mode(TextureRect::STRETCH_KEEP_ASPECT_CENTERED);
-	preview->set_custom_minimum_size(Size2(128, 128) * EDSCALE);
-	preview->set_tooltip_text(TTR("Last completed render. Open Offline for display settings and full resolution."));
-	layout->add_child(preview);
+	preview->set_custom_minimum_size(Size2(0, 128) * EDSCALE);
+	preview->hide();
+	pages[1]->add_child(preview);
+	cycles_action(pages[1], "Offline", TTR("Render Result..."), callable_mp(this, &CyclesEditorPlugin::_show_offline_window));
+	save = cycles_action(pages[1], "SaveEXR", TTR("Save EXR..."), callable_mp(this, &CyclesEditorPlugin::_choose_file));
+	save->set_disabled(true);
+	VBoxContainer *tools = cycles_section(pages[1], TTR("Diagnostics"), SNAME("Debug"));
+	Object::cast_to<FoldableContainer>(tools->get_parent())->fold();
+	render = cycles_action(tools, "Render", TTR("Calibration"), callable_mp(this, &CyclesEditorPlugin::_render).bind(true));
+	render->set_tooltip_text(TTR("Render the Cycles calibration scene, not the edited Godot scene."));
 
-	VBoxContainer *controls = memnew(VBoxContainer);
-	controls->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-	layout->add_child(controls);
+	VBoxContainer *surface = cycles_section(pages[2], TTR("Surface Bake"), SNAME("Bake"));
+	surface_button = cycles_action(surface, "SurfaceBake", TTR("Surface Bake..."), callable_mp(this, &CyclesEditorPlugin::_show_surface_window));
+	surface_button->set_tooltip_text(TTR("Bake static mesh colors to UV2 or restore their original materials."));
+	VBoxContainer *lightmaps = cycles_section(pages[2], TTR("Lightmaps"), SNAME("LightmapGI"));
+	lightmap_button = cycles_action(lightmaps, "BakeLightmaps", TTR("Bake Lightmaps"), callable_mp(this, &CyclesEditorPlugin::_bake_lightmap));
+	lightmap_button->set_tooltip_text(TTR("Select a LightmapGI with Bake Backend set to Cycles."));
+	VBoxContainer *reflection = cycles_section(pages[2], TTR("Reflection Probe"), SNAME("ReflectionProbe"));
+	reflection_button = cycles_action(reflection, "BakeReflection", TTR("Bake Reflection"), callable_mp(this, &CyclesEditorPlugin::_bake_reflection));
+	reflection_button->set_tooltip_text(TTR("Select one ReflectionProbe with Update Mode set to Once."));
 
-	HBoxContainer *connection = memnew(HBoxContainer);
-	controls->add_child(connection);
-	connection->add_child(memnew(Label(TTR("Server"))));
+	diagnostics = memnew(VBoxContainer);
+	layout->add_child(diagnostics);
 	server_path = memnew(LineEdit);
 	server_path->set_name("ServerPath");
-	server_path->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	server_path->set_accessibility_name(TTR("Cycles Server"));
 	server_path->set_placeholder(get_default_server_path());
 	server_path->connect("focus_exited", callable_mp(this, &CyclesEditorPlugin::_store_path));
 	server_path->connect("text_submitted", callable_mp(this, &CyclesEditorPlugin::_store_path).unbind(1));
-	connection->add_child(server_path);
+	diagnostics->add_child(server_path);
+	cycles_action(diagnostics, "Server", TTR("Retry"), callable_mp(this, &CyclesEditorPlugin::_start_server));
 	EDITOR_DEF(SERVER_PATH_SETTING, server_path->get_placeholder());
 	EditorSettings::get_singleton()->add_property_hint(PropertyInfo(Variant::STRING, SERVER_PATH_SETTING, PROPERTY_HINT_GLOBAL_FILE));
 	EditorSettings::get_singleton()->connect("settings_changed", callable_mp(this, &CyclesEditorPlugin::_load_path));
 	_load_path();
-
-	server = memnew(Button);
-	server->set_name("Server");
-	server->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_toggle_server));
-	connection->add_child(server);
-
-	live_button = memnew(Button(TTR("Live 3D")));
-	live_button->set_name("Live3D");
-	live_button->set_toggle_mode(true);
-	live_button->set_tooltip_text(TTR("Path trace the first 3D editor view. Uses the selected device, sample limit and Offline quality settings. Exit camera preview before enabling."));
-	live_button->connect("toggled", callable_mp(this, &CyclesEditorPlugin::_toggle_live));
-	connection->add_child(live_button);
-
-	Button *open = memnew(Button(TTR("Offline...")));
-	open->set_name("Offline");
-	open->set_tooltip_text(TTR("Configure scene rendering, inspect the result and set EXR precision."));
-	open->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_show_offline_window));
-	connection->add_child(open);
-
-	animation_button = memnew(Button(TTR("Animation...")));
-	animation_button->set_name("AnimationBake");
-	animation_button->set_tooltip_text(TTR("Render an AnimationPlayer clip to numbered EXRs using Offline settings."));
-	animation_button->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_show_animation_window));
-	connection->add_child(animation_button);
-
-	HBoxContainer *options = memnew(HBoxContainer);
-	controls->add_child(options);
-	options->add_child(memnew(Label(TTR("Device"))));
-	device = memnew(OptionButton);
-	device->set_name("Device");
-	device->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-	device->set_fit_to_longest_item(false);
-	device->set_clip_text(true);
-	options->add_child(device);
-	options->add_child(memnew(Label(TTR("Samples"))));
-	samples = memnew(SpinBox);
-	samples->set_name("Samples");
-	samples->set_min(1);
-	samples->set_max(gcrs::MAX_SAMPLES);
-	samples->set_step(1);
-	samples->set_value(64);
-	options->add_child(samples);
-
-	HBoxContainer *actions = memnew(HBoxContainer);
-	controls->add_child(actions);
-	view = memnew(OptionButton);
-	view->set_name("View");
-	view->add_item(TTR("Scene Camera"));
-	view->add_item(TTR("Editor View"));
-	view->set_tooltip_text(TTR("Use the current Camera3D (or the first camera) or the first 3D editor viewport."));
-	options->add_child(view);
-	render_scene = memnew(Button(TTR("Render Scene")));
-	render_scene->set_name("RenderScene");
-	render_scene->set_tooltip_text(TTR("Render the edited scene with the settings in Offline."));
-	render_scene->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_render).bind(false));
-	actions->add_child(render_scene);
-	render = memnew(Button(TTR("Calibration")));
-	render->set_name("Render");
-	render->set_tooltip_text(TTR("Render the Cycles calibration scene, not the edited Godot scene."));
-	render->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_render).bind(true));
-	actions->add_child(render);
-	pause = memnew(Button);
-	pause->set_name("Pause");
-	pause->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_toggle_pause));
-	actions->add_child(pause);
-	cancel = memnew(Button(TTR("Cancel")));
-	cancel->set_name("Cancel");
-	cancel->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_cancel));
-	actions->add_child(cancel);
-	surface_button = memnew(Button(TTR("Surface Bake...")));
-	surface_button->set_name("SurfaceBake");
-	surface_button->set_tooltip_text(TTR("Bake static mesh colors to UV2 or restore their original materials."));
-	surface_button->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_show_surface_window));
-	actions->add_child(surface_button);
-	reflection_button = memnew(Button(TTR("Bake Reflection")));
-	reflection_button->set_name("BakeReflection");
-	reflection_button->set_tooltip_text(TTR("Bake the selected ReflectionProbe to a local HDR cubemap using the dock sample count and Offline bounce limit. Save the scene to keep it."));
-	reflection_button->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_bake_reflection));
-	actions->add_child(reflection_button);
-	actions->add_spacer();
-	save = memnew(Button(TTR("Save EXR...")));
-	save->set_name("SaveEXR");
-	save->set_tooltip_text(TTR("Save the linear result using the EXR precision selected in Offline."));
-	save->set_disabled(true);
-	save->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_choose_file));
-	actions->add_child(save);
-
 	progress = memnew(ProgressBar);
 	progress->set_name("Progress");
 	progress->set_step(0.01);
-	controls->add_child(progress);
+	layout->add_child(progress);
 	status = memnew(Label);
 	status->set_name("Status");
-	status->set_clip_text(true);
-	controls->add_child(status);
+	status->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
+	layout->add_child(status);
 
 	save_dialog = memnew(EditorFileDialog);
 	save_dialog->set_name("SaveDialog");
@@ -239,139 +401,66 @@ void CyclesEditorPlugin::_create_dock() {
 	dock->add_child(save_dialog);
 }
 
+void CyclesEditorPlugin::_select_page(int p_page) {
+	for (int i = 0; i < 3; i++) {
+		pages[i]->set_visible(p_page == i);
+	}
+	tabs[p_page]->set_pressed(true);
+	if (live) {
+		_set_status(last_status);
+	}
+}
+
+void CyclesEditorPlugin::_on_dock_visibility_changed() {
+	if (dock && dock->is_visible_in_tree() && state == CyclesClient::OFFLINE) {
+		_start_server();
+	}
+}
+
+void CyclesEditorPlugin::_device_selected(int p_index) {
+	const CyclesClient::Device &entry = client->get_devices()[p_index];
+	device_name->set_text(entry.name);
+	device_name->show();
+	device_name->set_tooltip_text(entry.name);
+	const int bake_index = surface_device->get_item_index(entry.id);
+	if (bake_index >= 0) {
+		surface_device->select(bake_index);
+	}
+}
+
+void CyclesEditorPlugin::_bake_lightmap() {
+	const List<Node *> selected = EditorInterface::get_singleton()->get_selection()->get_full_selected_node_list();
+	LightmapGI *lightmap = selected.size() == 1 ? Object::cast_to<LightmapGI>(selected.front()->get()) : nullptr;
+	auto *plugin = Object::cast_to<LightmapGIEditorPlugin>(EditorNode::get_editor_data().get_editor_by_name("LightmapGI"));
+	if (!lightmap || lightmap->get_bake_backend() != LightmapGI::BAKE_BACKEND_CYCLES || !plugin || !plugin->bake_selected(lightmap)) {
+		_set_status(TTR("Select a LightmapGI with Bake Backend set to Cycles."));
+	}
+}
+
 void CyclesEditorPlugin::_create_offline_window() {
 	offline = memnew(Window);
 	offline->set_name("OfflineWindow");
 	offline->set_title(TTR("Cycles - Offline Render"));
 	offline->hide();
 	offline->set_transient(true);
-	offline->set_min_size(Size2(600, 340) * EDSCALE);
+	offline->set_min_size(Size2(540, 320) * EDSCALE);
 	offline->connect("close_requested", callable_mp(offline, &Window::hide));
 	dock->add_child(offline);
 
-	HBoxContainer *layout = memnew(HBoxContainer);
-	offline->add_child(layout);
-	layout->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT, Control::PRESET_MODE_MINSIZE, 8 * EDSCALE);
-	ScrollContainer *sidebar = memnew(ScrollContainer);
-	sidebar->set_custom_minimum_size(Size2(320, 0) * EDSCALE);
-	sidebar->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
-	sidebar->set_follow_focus(true);
-	layout->add_child(sidebar);
-	VBoxContainer *settings = memnew(VBoxContainer);
-	settings->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-	sidebar->add_child(settings);
-
-	HBoxContainer *connection = memnew(HBoxContainer);
-	settings->add_child(connection);
-	connection->add_child(memnew(Label(TTR("Cycles Server"))));
-	connection->add_spacer();
-	offline_server = memnew(Button);
-	offline_server->set_name("OfflineServer");
-	offline_server->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_toggle_server));
-	connection->add_child(offline_server);
-
-	Label *hint = memnew(Label(TTR("Choose device and camera in the Cycles dock.")));
-	hint->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	settings->add_child(hint);
-	GridContainer *grid = memnew(GridContainer);
-	grid->set_columns(2);
-	settings->add_child(grid);
-
-	auto add_field = [&](Control *p_field, const String &p_name, const String &p_label) {
-		grid->add_child(memnew(Label(p_label)));
-		p_field->set_name(p_name);
-		p_field->set_accessibility_name(p_label);
-		p_field->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-		grid->add_child(p_field);
-	};
-	auto add_number = [&](const String &p_name, const String &p_label, double p_min, double p_max, double p_step, double p_value) {
-		SpinBox *field = memnew(SpinBox);
-		field->set_min(p_min);
-		field->set_max(p_max);
-		field->set_step(p_step);
-		field->set_value(p_value);
-		field->get_line_edit()->set_accessibility_name(p_label);
-		add_field(field, p_name, p_label);
-		return field;
-	};
-	const gcrs::RenderSettings defaults;
-	width = add_number("Width", TTR("Width (px)"), 1, gcrs::MAX_DIMENSION, 1, defaults.width);
-	height = add_number("Height", TTR("Height (px)"), 1, gcrs::MAX_DIMENSION, 1, defaults.height);
-	offline_samples = memnew(SpinBox);
-	samples->share(offline_samples);
-	add_field(offline_samples, "OfflineSamples", TTR("Samples"));
-	bounces = add_number("Bounces", TTR("Max Bounces"), 0, 128, 1, defaults.bounces);
-	threshold = add_number("NoiseThreshold", TTR("Noise Threshold"), 0, 1, 0.0001, defaults.noise_threshold);
-	threshold->set_tooltip_text(TTR("Adaptive sampling stops at this noise level. Set to 0 for fixed sampling."));
-	output = memnew(OptionButton);
-	output->set_fit_to_longest_item(false);
-	output->set_clip_text(true);
-	const String passes[] = {
-		TTR("Combined"), TTR("Diffuse Direct"), TTR("Diffuse Indirect"), TTR("Glossy Direct"), TTR("Glossy Indirect"),
-		TTR("Transmission Direct"), TTR("Transmission Indirect"), TTR("Emission"), TTR("Environment"), TTR("AO"),
-		TTR("Depth"), TTR("Normal"), TTR("Position"), TTR("Object ID"), TTR("Material ID"), TTR("Denoising Albedo"), TTR("Denoising Normal"),
-	};
-	static_assert(sizeof(passes) / sizeof(passes[0]) == uint32_t(gcrs::Output::Count));
-	for (const String &pass : passes) {
-		output->add_item(pass);
-	}
-	add_field(output, "Output", TTR("Render Pass"));
-	denoise = memnew(CheckBox(TTR("Denoise (OIDN)")));
-	denoise->set_name("Denoise");
-	denoise->set_pressed(defaults.denoise);
-	denoise->set_tooltip_text(TTR("Use Open Image Denoise on the Combined pass with albedo and normal guides."));
-	output->connect("item_selected", callable_mp(this, &CyclesEditorPlugin::_select_pass));
-	settings->add_child(denoise);
-	transparent = memnew(CheckBox(TTR("Transparent Background")));
-	transparent->set_name("Transparent");
-	transparent->set_pressed(defaults.transparent);
-	settings->add_child(transparent);
-
+	VBoxContainer *viewer = memnew(VBoxContainer);
+	offline->add_child(viewer);
+	viewer->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT, Control::PRESET_MODE_MINSIZE, 8 * EDSCALE);
 	HBoxContainer *actions = memnew(HBoxContainer);
-	settings->add_child(actions);
-	offline_render = memnew(Button(TTR("Render Scene")));
-	offline_render->set_name("OfflineRender");
-	offline_render->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-	offline_render->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_render).bind(false));
-	actions->add_child(offline_render);
-	offline_pause = memnew(Button);
-	offline_pause->set_name("OfflinePause");
-	offline_pause->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_toggle_pause));
-	actions->add_child(offline_pause);
-	offline_cancel = memnew(Button(TTR("Cancel")));
-	offline_cancel->set_name("OfflineCancel");
-	offline_cancel->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_cancel));
-	actions->add_child(offline_cancel);
+	viewer->add_child(actions);
+	offline_render = cycles_action(actions, "OfflineRender", TTR("Render Scene"), callable_mp(this, &CyclesEditorPlugin::_render).bind(false));
+	offline_pause = cycles_action(actions, "OfflinePause", TTR("Pause"), callable_mp(this, &CyclesEditorPlugin::_toggle_pause));
+	offline_cancel = cycles_action(actions, "OfflineCancel", TTR("Cancel"), callable_mp(this, &CyclesEditorPlugin::_cancel));
+	offline_save = cycles_action(actions, "OfflineSaveEXR", TTR("Save EXR..."), callable_mp(this, &CyclesEditorPlugin::_choose_file));
+	offline_save->set_disabled(true);
 	ProgressBar *offline_progress = memnew(ProgressBar);
 	offline_progress->set_name("OfflineProgress");
 	progress->share(offline_progress);
-	settings->add_child(offline_progress);
-
-	settings->add_child(memnew(Label(TTR("Display (preview only)"))));
-	grid = memnew(GridContainer);
-	grid->set_columns(2);
-	settings->add_child(grid);
-	exposure = add_number("Exposure", TTR("Exposure (EV)"), -20, 20, 0.1, 0);
-	exposure->connect("value_changed", callable_mp(this, &CyclesEditorPlugin::_apply_display).unbind(1));
-	transform = memnew(OptionButton);
-	transform->add_item(TTR("Standard sRGB"));
-	transform->add_item(TTR("Filmic (ACES fit)"));
-	transform->connect("item_selected", callable_mp(this, &CyclesEditorPlugin::_apply_display).unbind(1));
-	add_field(transform, "ViewTransform", TTR("View Transform"));
-	precision = memnew(OptionButton);
-	precision->add_item(TTR("Half (16-bit)"));
-	precision->add_item(TTR("Float (32-bit)"));
-	precision->set_tooltip_text(TTR("Save raw linear values. Use Float for depth, IDs and high dynamic range data."));
-	add_field(precision, "EXRPrecision", TTR("EXR Precision"));
-	offline_save = memnew(Button(TTR("Save EXR...")));
-	offline_save->set_name("OfflineSaveEXR");
-	offline_save->set_disabled(true);
-	offline_save->connect("pressed", callable_mp(this, &CyclesEditorPlugin::_choose_file));
-	settings->add_child(offline_save);
-
-	VBoxContainer *viewer = memnew(VBoxContainer);
-	viewer->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-	layout->add_child(viewer);
+	viewer->add_child(offline_progress);
 	HBoxContainer *bar = memnew(HBoxContainer);
 	viewer->add_child(bar);
 	frame_info = memnew(Label(TTR("No completed render")));
@@ -411,14 +500,30 @@ void CyclesEditorPlugin::_show_offline_window() {
 }
 
 void CyclesEditorPlugin::_set_status(const String &p_message) {
+	String summary = p_message;
+	if (state == CyclesClient::STARTING) {
+		summary = TTR("Starting Cycles");
+	} else if (live && state != CyclesClient::FAILED) {
+		summary = pages[0]->is_visible() ? TTR("Cycles preview active") : TTR("Turn off Cycles preview before rendering or baking.");
+	} else if (p_message == "Ready") {
+		summary = TTR("Ready");
+	} else if (p_message.begins_with("Render finished")) {
+		summary = TTR("Render finished");
+	} else if (p_message == "Render canceled") {
+		summary = TTR("Render canceled");
+	} else if (state == CyclesClient::PAUSED) {
+		summary = TTR("Paused");
+	} else if (state == CyclesClient::RENDERING) {
+		summary = TTR("Rendering");
+	}
 	for (Label *label : { status, offline_status }) {
-		label->set_text(p_message);
+		label->set_text(summary);
 		label->set_tooltip_text(p_message);
 	}
 }
 
 void CyclesEditorPlugin::_select_pass(int p_index) {
-	denoise->set_disabled(p_index != int(gcrs::Output::Combined));
+	render_denoise->set_disabled(p_index != int(gcrs::Output::Combined));
 }
 
 void CyclesEditorPlugin::_update_zoom() {
@@ -453,15 +558,17 @@ void CyclesEditorPlugin::_toggle_live(bool p_enabled) {
 		return;
 	}
 	if (p_enabled) {
+		dock->make_visible();
+		_select_page(0);
 		if (!EditorInterface::get_singleton()->get_edited_scene_root()) {
 			live_button->set_pressed_no_signal(false);
 			_set_status(TTR("Open a 3D scene before starting Live 3D."));
 			return;
 		}
-		live = memnew(CyclesViewport);
+		Node3DEditor::get_singleton()->make_visible();
+		live = memnew(CyclesLivePreview);
 		if (state == CyclesClient::OFFLINE || state == CyclesClient::FAILED) {
-			_store_path();
-			client->start(server_path->get_text());
+			_start_server();
 			if (client->get_state() == CyclesClient::FAILED) {
 				memdelete(live);
 				live = nullptr;
@@ -480,17 +587,52 @@ void CyclesEditorPlugin::_toggle_live(bool p_enabled) {
 	}
 }
 
-void CyclesEditorPlugin::_toggle_server() {
-	if (state == CyclesClient::OFFLINE || state == CyclesClient::FAILED) {
-		_store_path();
-		client->start(server_path->get_text());
-	} else {
-		client->stop();
-		if (animation_job) {
-			_finish_animation(TTR("Animation canceled."));
+void CyclesEditorPlugin::_update_live() {
+	if (!EditorInterface::get_singleton()->get_edited_scene_root() || state == CyclesClient::FAILED || state == CyclesClient::OFFLINE || state == CyclesClient::STOPPING) {
+		_toggle_live(false);
+		return;
+	}
+
+	for (unsigned int i = 0; i < Node3DEditor::VIEWPORTS_COUNT; ++i) {
+		Node3DEditorViewport *editor = Node3DEditor::get_singleton()->get_editor_viewport(i);
+		CyclesLivePreview::View *&view = live->views[i];
+		if (!editor->is_visible_in_tree()) {
+			if (view) {
+				if (i == 0) {
+					client->cancel();
+				}
+				memdelete(view);
+				view = nullptr;
+			}
+			continue;
+		}
+
+		if (!view) {
+			view = memnew(CyclesLivePreview::View(i));
+			if (i != 0) {
+				view->worker = memnew(CyclesClient);
+				view->worker->start(server_path->get_text());
+			}
+		}
+		if (view->worker) {
+			view->worker->poll();
+		}
+		CyclesClient &session = view->worker ? *view->worker : *client;
+		if (session.get_state() == CyclesClient::FAILED ||
+				!view->preview.update(editor, session, device->get_selected_id(), samples->get_value(), bounces->get_value(), denoise->is_pressed(), threshold->get_value(), exposure->get_value(), transform->get_selected() == 1)) {
+			// Never silently leave one split in native rendering.
+			const String message = vformat(TTR("Cycles stopped in all views. View %d: %s"), i + 1, session.get_status());
+			_toggle_live(false);
+			_set_status(message);
+			return;
 		}
 	}
 	_refresh();
+}
+
+void CyclesEditorPlugin::_start_server() {
+	client->start(server_path->get_text());
+	_refresh(true);
 }
 
 static Camera3D *find_scene_camera(Node *p_node) {
@@ -576,22 +718,28 @@ void CyclesEditorPlugin::_refresh(bool p_force) {
 		const bool ready = state == CyclesClient::READY;
 		const bool can_pause = state == CyclesClient::RENDERING || state == CyclesClient::PAUSED;
 		set_process(!inactive);
-		server_path->set_editable(inactive);
-		server->set_text(state == CyclesClient::FAILED ? TTR("Restart") : (inactive ? TTR("Start") : TTR("Stop")));
-		server->set_disabled(state == CyclesClient::STOPPING);
-		offline_server->set_text(server->get_text());
-		offline_server->set_disabled(server->is_disabled());
+		diagnostics->set_visible(state == CyclesClient::FAILED);
+		progress->set_visible(!live && (can_pause || state == CyclesClient::PAUSING || state == CyclesClient::RESUMING));
 		if (inactive) {
 			device->clear();
+			device_name->set_text(String());
+			device_name->hide();
 		} else if (ready && device->get_item_count() == 0) {
 			for (const CyclesClient::Device &entry : client->get_devices()) {
-				const String backend = entry.id == gcrs::METAL ? "Metal" : entry.id == gcrs::CUDA ? "CUDA" : entry.id == gcrs::OPTIX ? "OptiX" : "CPU";
-				device->add_item(backend + ": " + entry.name, entry.id);
+				device->add_item(CyclesClient::get_device_backend(entry.id), entry.id);
+			}
+			const int optix = device->get_item_index(gcrs::OPTIX);
+			if (optix >= 0) {
+				device->select(optix);
+			}
+			if (device->get_selected() >= 0) {
+				_device_selected(device->get_selected());
 			}
 		}
-		live_button->set_disabled(!live && !inactive && !ready);
+		live_button->set_disabled(!live && !inactive && !ready && state != CyclesClient::STARTING);
 		surface_button->set_disabled(live || (!inactive && !ready));
 		reflection_button->set_disabled(surface_button->is_disabled());
+		lightmap_button->set_disabled(surface_button->is_disabled());
 		device->set_disabled(!ready || live);
 		samples->set_editable(inactive || ready || live);
 		offline_samples->set_editable(inactive || ready || live);
@@ -631,6 +779,7 @@ void CyclesEditorPlugin::_update_preview() {
 		return;
 	}
 	frame = result;
+	preview->show();
 	const gcrs::Output pass = client->get_frame_settings().output;
 	const String description = vformat("%s | %d x %d | %s", output->get_item_text(int(pass)), frame->get_width(), frame->get_height(), device->get_item_text(device->get_selected()));
 	frame_info->set_text(description);
@@ -640,9 +789,6 @@ void CyclesEditorPlugin::_update_preview() {
 	if (require_float) {
 		precision->select(1);
 	}
-	const bool color_pass = pass < gcrs::Output::AO;
-	exposure->set_editable(color_pass);
-	transform->set_disabled(!color_pass);
 	_apply_display();
 	_update_zoom();
 	save->set_disabled(false);

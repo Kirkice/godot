@@ -5,8 +5,8 @@
 #include "editor/plugins/editor_plugin.h"
 
 class Button;
-class CheckBox;
-class CyclesViewport;
+class CheckButton;
+struct CyclesLivePreview;
 class EditorDock;
 class EditorFileDialog;
 class Label;
@@ -15,13 +15,14 @@ class OptionButton;
 class ProgressBar;
 class SpinBox;
 class TextureRect;
+class VBoxContainer;
 class Window;
 
 class CyclesEditorPlugin : public EditorPlugin {
 	GDCLASS(CyclesEditorPlugin, EditorPlugin);
 
 	CyclesClient *client = nullptr;
-	CyclesViewport *live = nullptr;
+	CyclesLivePreview *live = nullptr;
 	Button *live_button = nullptr;
 	CyclesClient::State state = CyclesClient::OFFLINE;
 	String last_status;
@@ -30,8 +31,13 @@ class CyclesEditorPlugin : public EditorPlugin {
 	Ref<Image> export_frame;
 
 	EditorDock *dock = nullptr;
+	VBoxContainer *pages[3] = {};
+	Button *tabs[3] = {};
+	VBoxContainer *diagnostics = nullptr;
 	LineEdit *server_path = nullptr;
-	Button *server = nullptr;
+	Label *device_name = nullptr;
+	Button *lightmap_button = nullptr;
+	void _bake_lightmap();
 	OptionButton *device = nullptr;
 	SpinBox *samples = nullptr;
 	Button *render = nullptr;
@@ -95,14 +101,14 @@ class CyclesEditorPlugin : public EditorPlugin {
 	SpinBox *offline_samples = nullptr;
 	SpinBox *bounces = nullptr;
 	SpinBox *threshold = nullptr;
-	CheckBox *denoise = nullptr;
-	CheckBox *transparent = nullptr;
+	CheckButton *denoise = nullptr;
+	CheckButton *render_denoise = nullptr;
+	CheckButton *transparent = nullptr;
 	OptionButton *output = nullptr;
 	SpinBox *exposure = nullptr;
 	OptionButton *transform = nullptr;
 	OptionButton *precision = nullptr;
 	OptionButton *zoom = nullptr;
-	Button *offline_server = nullptr;
 	Button *offline_render = nullptr;
 	Button *offline_pause = nullptr;
 	Button *offline_cancel = nullptr;
@@ -112,6 +118,11 @@ class CyclesEditorPlugin : public EditorPlugin {
 	TextureRect *result_preview = nullptr;
 	bool export_half = false;
 
+	void _create_toolbar();
+	void _update_toolbar_theme();
+	void _select_page(int p_page);
+	void _on_dock_visibility_changed();
+	void _device_selected(int p_index);
 	void _create_dock();
 	void _create_offline_window();
 	void _show_offline_window();
@@ -121,8 +132,9 @@ class CyclesEditorPlugin : public EditorPlugin {
 	void _apply_display();
 	void _load_path();
 	void _store_path();
-	void _toggle_server();
+	void _start_server();
 	void _toggle_live(bool p_enabled);
+	void _update_live();
 	gcrs::RenderSettings _get_render_settings() const;
 	static bool _requires_float(gcrs::Output p_output);
 	static Ref<Image> _exr_image(const Ref<Image> &p_image, bool p_half);

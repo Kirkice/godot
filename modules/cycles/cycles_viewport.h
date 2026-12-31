@@ -8,12 +8,16 @@
 #include "core/object/object_id.h"
 
 class CyclesClient;
+class Node3DEditorViewport;
 
-// One preview at a time. Keep only the latest input while a previous job is in flight.
+// Per-view state: a camera edit must never invalidate another view's accumulation.
 class CyclesViewport {
 	CyclesSceneWatch watch;
 	CyclesViewportLayer layer;
+	ObjectID hud_id;
 	ObjectID root_id;
+	ObjectID camera_id;
+	bool discard_in_flight = false;
 	Transform3D pose;
 	Projection projection;
 	Size2i size;
@@ -34,5 +38,8 @@ class CyclesViewport {
 	bool filmic = false;
 
 public:
-	bool update(CyclesClient &p_client, uint32_t p_device, uint32_t p_samples, uint32_t p_bounces, bool p_denoise, float p_threshold, float p_exposure, bool p_filmic);
+	explicit CyclesViewport(unsigned int p_index) :
+			layer(p_index) {}
+	bool update(Node3DEditorViewport *p_editor, CyclesClient &p_client, uint32_t p_device, uint32_t p_samples, uint32_t p_bounces, bool p_denoise, float p_threshold, float p_exposure, bool p_filmic);
+	~CyclesViewport();
 };

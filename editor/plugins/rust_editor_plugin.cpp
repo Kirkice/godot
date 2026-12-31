@@ -48,6 +48,7 @@
 #include "editor/editor_interface.h"
 #include "editor/editor_node.h"
 #include "editor/file_system/editor_file_system.h"
+#include "editor/run/editor_run_bar.h"
 #include "editor/script/script_editor_plugin.h"
 #include "editor/settings/project_settings_editor.h"
 #include "editor/themes/editor_scale.h"
@@ -57,6 +58,7 @@
 #include "scene/gui/dialogs.h"
 #include "scene/gui/label.h"
 #include "scene/gui/line_edit.h"
+#include "scene/gui/menu_button.h"
 #include "scene/gui/option_button.h"
 #include "scene/gui/popup_menu.h"
 #include "scene/gui/text_edit.h"
@@ -74,6 +76,15 @@ constexpr int REVOKE = 101;
 constexpr int REPORT = 102;
 constexpr int OPEN_TOOL = 103;
 constexpr int OUTPUT_LIMIT = 4 * 1024 * 1024;
+
+int get_action_id(const String &p_action) {
+	for (unsigned i = 0; i < std::size(actions); i++) {
+		if (p_action == actions[i]) {
+			return i;
+		}
+	}
+	return -1;
+}
 
 bool is_cargo_action(const String &p_action) {
 	return p_action == "build" || p_action == "check" || p_action == "test" || p_action == "clippy" || p_action == "reload" || p_action == "export-debug" || p_action == "export-release" || p_action == "editor-tool";
@@ -588,29 +599,30 @@ void RustEditorPlugin::_reload_saved() {
 }
 
 void RustEditorPlugin::_dock_action(const String &p_action) {
-	if (p_action == "cancel") {
-		_menu_selected(STOP);
-		return;
-	}
-	for (unsigned i = 0; i < std::size(actions); i++) {
-		if (p_action == actions[i]) {
-			_menu_selected(i);
-			return;
-		}
-	}
+	_menu_selected(p_action == "cancel" ? STOP : get_action_id(p_action));
 }
 
-void RustEditorPlugin::_refresh_menu() {
+void RustEditorPlugin::_update_build_menu_icon() {
+	build_menu->set_button_icon(build_menu->get_editor_theme_icon(SNAME("GuiDropdown")));
+}
+
+void RustEditorPlugin::_refresh_menu(PopupMenu *p_menu) {
 	const bool exists = RustProject::exists();
 	for (unsigned i = 0; i < std::size(actions); i++) {
+		const int index = p_menu->get_item_index(i);
+		if (index == -1) {
+			continue;
+		}
 		const String item = actions[i];
 		const bool disabled = item == "create" ? exists : (!exists && item != "toolchain");
-		menu->set_item_disabled(menu->get_item_index(i), item != "status" && (disabled || !action.is_empty()));
+		p_menu->set_item_disabled(index, item != "status" && (disabled || !action.is_empty()));
 	}
-	menu->set_item_disabled(menu->get_item_index(OPEN_TOOL), !exists || !action.is_empty());
-	menu->set_item_disabled(menu->get_item_index(STOP), action.is_empty());
-	menu->set_item_disabled(menu->get_item_index(REVOKE), !trusted);
-	menu->set_item_disabled(menu->get_item_index(REPORT), !last_result_in_dock && report_text->get_text().is_empty());
+	if (p_menu == menu) {
+		menu->set_item_disabled(menu->get_item_index(OPEN_TOOL), !exists || !action.is_empty());
+		menu->set_item_disabled(menu->get_item_index(REVOKE), !trusted);
+	}
+	p_menu->set_item_disabled(p_menu->get_item_index(STOP), action.is_empty());
+	p_menu->set_item_disabled(p_menu->get_item_index(REPORT), !last_result_in_dock && report_text->get_text().is_empty());
 }
 
 static void open_rust_source(const String &p_path);
@@ -882,12 +894,30 @@ void RustEditorPlugin::_notification(int p_what) {
 			}
 			menu->add_separator();
 			menu->add_item(TTR("Open Rust Editor Tool..."), OPEN_TOOL);
-			menu->add_item(TTR("Last Result"), REPORT);
-			menu->add_item(TTR("Cancel Operation"), STOP);
+
+			build_menu = memnew(MenuButton(build_dock->get_title()));
+			build_menu->set_name("RustBuildMenu");
+			build_menu->set_theme_type_variation("RunBarButton");
+			build_menu->set_icon_alignment(HORIZONTAL_ALIGNMENT_RIGHT);
+			build_menu->set_tooltip_text(TTR("Rust build actions"));
+			build_menu->connect(SNAME("theme_changed"), callable_mp(this, &RustEditorPlugin::_update_build_menu_icon));
+			PopupMenu *build_popup = build_menu->get_popup();
+			for (const char *name : { "build", "check", "clippy", "test", "reload", "create" }) {
+				const int id = get_action_id(name);
+				build_popup->add_item(menu->get_item_text(menu->get_item_index(id)), id);
+			}
+			build_popup->add_separator();
+			for (PopupMenu *popup : { menu, build_popup }) {
+				popup->add_item(TTR("Last Result"), REPORT);
+				popup->add_item(TTR("Cancel Operation"), STOP);
+				popup->connect(SNAME("about_to_popup"), callable_mp(this, &RustEditorPlugin::_refresh_menu).bind(popup));
+				popup->connect(SNAME("id_pressed"), callable_mp(this, &RustEditorPlugin::_menu_selected));
+			}
 			menu->add_item(TTR("Revoke Session Trust"), REVOKE);
-			menu->connect(SNAME("about_to_popup"), callable_mp(this, &RustEditorPlugin::_refresh_menu));
-			menu->connect(SNAME("id_pressed"), callable_mp(this, &RustEditorPlugin::_menu_selected));
 			add_tool_submenu_item("Rust", menu);
+			HBoxContainer *buttons = EditorRunBar::get_singleton()->get_buttons_container();
+			buttons->add_child(build_menu);
+			buttons->move_child(build_menu, 0);
 
 			ConfirmationDialog *dialog = memnew(ConfirmationDialog);
 			add_child(dialog);
@@ -972,6 +1002,8 @@ void RustEditorPlugin::_notification(int p_what) {
 				singleton = nullptr;
 				remove_tool_menu_item("Rust");
 				menu = nullptr;
+				memdelete(build_menu);
+				build_menu = nullptr;
 			}
 		} break;
 	}

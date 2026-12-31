@@ -22853,3 +22853,354 @@ msgstr ""
 "正在尝试将模型空间的顶点位置 VERTEX 赋值给裁剪空间的顶点位置 POSITION。4.3 版"
 "本修改了裁剪空间的定义，因此如果这段代码是在 4.3 之前编写的，就会无法继续工"
 "作。请考虑直接指定裁剪空间的 Z 分量，即使用 `vec4(VERTEX.xy, 1.0, 1.0)`。"
+
+msgid "Build"
+msgstr "构建"
+
+msgid "Cycles Preview"
+msgstr "Cycles 预览"
+
+msgid "Toggle Cycles path tracing in all 3D viewports."
+msgstr "同时开启或关闭所有 3D 视口的 Cycles 路径追踪。"
+
+msgid "Cycles stopped in all views. View %d: %s"
+msgstr "全部视口已停止 Cycles。视口 %d：%s"
+
+msgid "Render"
+msgstr "渲染"
+
+msgid "Render Device"
+msgstr "渲染设备"
+
+msgid "Backend"
+msgstr "计算后端"
+
+msgid "Sampling"
+msgstr "采样"
+
+msgid "Max Samples"
+msgstr "最大采样"
+
+msgid "Noise Threshold"
+msgstr "噪声阈值"
+
+msgid "Adaptive sampling stops at this noise level. Set to 0 for fixed sampling."
+msgstr "噪声降至此阈值时停止自适应采样。设为 0 使用固定采样。"
+
+msgid "Denoise (OIDN)"
+msgstr "降噪 (OIDN)"
+
+msgid "Light Paths"
+msgstr "光线路径"
+
+msgid "Max Bounces"
+msgstr "最大反弹"
+
+msgid "Color Management"
+msgstr "色彩管理"
+
+msgid "Exposure (EV)"
+msgstr "曝光 (EV)"
+
+msgid "View Transform"
+msgstr "视图变换"
+
+msgid "Standard sRGB"
+msgstr "标准 sRGB"
+
+msgid "Filmic (ACES fit)"
+msgstr "Filmic（ACES 拟合）"
+
+msgid "Camera"
+msgstr "相机"
+
+msgid "Scene Camera"
+msgstr "场景相机"
+
+msgid "Editor View"
+msgstr "编辑器视角"
+
+msgid "Width (px)"
+msgstr "宽度 (px)"
+
+msgid "Height (px)"
+msgstr "高度 (px)"
+
+msgid "Render Pass"
+msgstr "渲染通道"
+
+msgid "Combined"
+msgstr "合成"
+
+msgid "Diffuse Direct"
+msgstr "漫反射直接光"
+
+msgid "Diffuse Indirect"
+msgstr "漫反射间接光"
+
+msgid "Glossy Direct"
+msgstr "光泽直接光"
+
+msgid "Glossy Indirect"
+msgstr "光泽间接光"
+
+msgid "Transmission Direct"
+msgstr "透射直接光"
+
+msgid "Transmission Indirect"
+msgstr "透射间接光"
+
+msgid "Emission"
+msgstr "自发光"
+
+msgid "Environment"
+msgstr "环境"
+
+msgid "Normal"
+msgstr "法线"
+
+msgid "Object ID"
+msgstr "物体 ID"
+
+msgid "Material ID"
+msgstr "材质 ID"
+
+msgid "Denoising Albedo"
+msgstr "降噪反照率"
+
+msgid "Denoising Normal"
+msgstr "降噪法线"
+
+msgid "Transparent Background"
+msgstr "透明背景"
+
+msgid "EXR Precision"
+msgstr "EXR 精度"
+
+msgid "Half (16-bit)"
+msgstr "半精度（16 位）"
+
+msgid "Float (32-bit)"
+msgstr "单精度（32 位）"
+
+msgid "Save raw linear values. Use Float for depth, IDs and high dynamic range data."
+msgstr "保存线性原始值。深度、ID 和高动态范围数据建议使用单精度。"
+
+msgid "Render Scene"
+msgstr "渲染场景"
+
+msgid "Render Animation..."
+msgstr "渲染动画…"
+
+msgid "Pause"
+msgstr "暂停"
+
+msgid "Resume"
+msgstr "继续"
+
+msgid "Render Result..."
+msgstr "查看渲染结果…"
+
+msgid "Save EXR..."
+msgstr "保存 EXR…"
+
+msgid "Diagnostics"
+msgstr "诊断"
+
+msgid "Calibration"
+msgstr "渲染校准场景"
+
+msgid "Render the Cycles calibration scene, not the edited Godot scene."
+msgstr "渲染 Cycles 内置校准场景，而非当前编辑的场景。"
+
+msgid "Surface Bake"
+msgstr "表面烘焙"
+
+msgid "Surface Bake..."
+msgstr "烘焙表面贴图…"
+
+msgid "Lightmaps"
+msgstr "光照贴图"
+
+msgid "Reflection Probe"
+msgstr "反射探针"
+
+msgid "Bake Reflection"
+msgstr "烘焙反射"
+
+msgid "Select a LightmapGI with Bake Backend set to Cycles."
+msgstr "请选择烘焙后端为 Cycles 的 LightmapGI 节点。"
+
+msgid "Select one ReflectionProbe with Update Mode set to Once."
+msgstr "请选择一个更新模式为「一次」的 ReflectionProbe 节点。"
+
+msgid "Bake static mesh colors to UV2 or restore their original materials."
+msgstr "将静态网格颜色烘焙到 UV2 贴图，或恢复原始材质。"
+
+msgid "Cycles Server"
+msgstr "Cycles 渲染服务"
+
+msgid "Turn off Cycles preview before rendering or baking."
+msgstr "请先关闭 Cycles 预览，再进行渲染或烘焙。"
+
+msgid "Cycles - Offline Render"
+msgstr "Cycles - 离线渲染"
+
+msgid "No completed render"
+msgstr "暂无渲染结果"
+
+msgid "Fit"
+msgstr "适应窗口"
+
+msgid "Save Cycles Render"
+msgstr "保存 Cycles 渲染结果"
+
+msgid "Cycles - Render Animation"
+msgstr "Cycles - 渲染动画"
+
+msgid "Render Animation"
+msgstr "渲染动画"
+
+msgid "Uses the device and output settings in the Cycles dock. Samples scene properties only, without scripts, audio or nested playback."
+msgstr "使用 Cycles 面板中的设备和输出设置。只采样场景属性，不包含脚本、音频或嵌套播放。"
+
+msgid "Animation Player"
+msgstr "动画播放器"
+
+msgid "Clip"
+msgstr "动画片段"
+
+msgid "First Frame"
+msgstr "起始帧"
+
+msgid "Last Frame (inclusive)"
+msgstr "结束帧（含）"
+
+msgid "Samples"
+msgstr "采样"
+
+msgid "Output Directory"
+msgstr "输出目录"
+
+msgid "Open a scene with a Camera3D and an AnimationPlayer with a clip."
+msgstr "请打开包含 Camera3D 和具有动画片段的 AnimationPlayer 的场景。"
+
+msgid "Cycles - Surface Bake"
+msgstr "Cycles - 表面烘焙"
+
+msgid "Full Diffuse stores diffuse color and emission. Full Combined also freezes reflections and highlights for the selected camera. Use non-overlapping UV2 on static meshes."
+msgstr "完整漫反射会保存漫反射和自发光。完整合成还会固定所选相机下的反射和高光。请为静态网格使用不重叠的 UV2。"
+
+msgid "Fixed camera"
+msgstr "固定相机"
+
+msgid "All visible static meshes"
+msgstr "所有可见静态网格"
+
+msgid "Selected static meshes"
+msgstr "选中的静态网格"
+
+msgid "Targets"
+msgstr "目标"
+
+msgid "Pixels per side / surface"
+msgstr "每表面边长 (px)"
+
+msgid "Bounces"
+msgstr "反弹次数"
+
+msgid "Output folder"
+msgstr "输出目录"
+
+msgid "Restore Originals"
+msgstr "恢复原始材质"
+
+msgid "Bake and Apply"
+msgstr "烘焙并应用"
+
+msgid "Open a 3D scene before starting Live 3D."
+msgstr "请先打开 3D 场景，再开启 Cycles 预览。"
+
+msgid "Live 3D stopped."
+msgstr "Cycles 预览已关闭。"
+
+msgid "Converged"
+msgstr "已收敛"
+
+msgid "%d/%d spp"
+msgstr "%d/%d spp"
+
+msgid "Ready"
+msgstr "就绪"
+
+msgid "Starting Cycles"
+msgstr "正在启动 Cycles"
+
+msgid "Render finished"
+msgstr "渲染完成"
+
+msgid "Cycles preview active"
+msgstr "Cycles 预览中"
+
+msgid "Render canceled"
+msgstr "已取消渲染"
+
+msgid "Paused"
+msgstr "已暂停"
+
+msgid "frame_000000.exr, frame_000001.exr, ... (never overwrites)"
+msgstr "frame_000000.exr、frame_000001.exr、…（不覆盖已有文件）"
+
+msgid "Mode"
+msgstr "模式"
+
+msgid "Full Diffuse"
+msgstr "完整漫反射"
+
+msgid "Full Combined"
+msgstr "完整合成"
+
+msgid "Bake applies unshaded materials. Save the scene to persist them."
+msgstr "烘焙将应用无光照材质。请保存场景以保留更改。"
+
+msgid "Add a Camera3D to the scene before baking."
+msgstr "烘焙前请先在场景中添加 Camera3D。"
+
+msgid "Rust build actions"
+msgstr "Rust 构建操作"
+
+msgid "Build and Reload"
+msgstr "构建并重载"
+
+msgid "Cargo Check"
+msgstr "Cargo 检查"
+
+msgid "Cargo Clippy"
+msgstr "Cargo Clippy 静态分析"
+
+msgid "Cargo Test"
+msgstr "Cargo 测试"
+
+msgid "Reload Last Build"
+msgstr "重载上次构建"
+
+msgid "Create Rust Project..."
+msgstr "创建 Rust 项目…"
+
+msgid "Last Result"
+msgstr "上次构建结果"
+
+msgid "Cancel Operation"
+msgstr "取消操作"
+
+msgid "Check"
+msgstr "检查"
+
+msgid "Test"
+msgstr "测试"
+
+msgid "Reload on Save"
+msgstr "保存时重载"
+
+msgid "Save your Rust files, then build. Double-click a diagnostic to open its source."
+msgstr "请先保存 Rust 文件再构建。双击诊断条目可打开对应源码。"

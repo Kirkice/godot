@@ -1,7 +1,6 @@
 #include "viewport_layer.h"
 
 #include "core/object/callable_mp.h"
-#include "editor/editor_interface.h"
 #include "editor/scene/3d/node_3d_editor_viewport.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/multimesh_instance_3d.h"
@@ -9,7 +8,6 @@
 #include "scene/resources/3d/world_3d.h"
 #include "scene/resources/multimesh.h"
 #include "scene/3d/camera_3d.h"
-#include "scene/gui/subviewport_container.h"
 #include "scene/gui/texture_rect.h"
 #include "scene/main/viewport.h"
 #include "scene/resources/image_texture.h"
@@ -48,7 +46,8 @@ class CyclesPreviewRect : public TextureRect {
 	ObjectID camera_id;
 	ObjectID frame_id;
 	bool was_transparent;
-	uint32_t last_mask;
+	bool was_3d_disabled;
+	uint32_t last_mask = 0;
 	Ref<ShaderMaterial> display;
 
 	void apply_mask(Camera3D *p_camera) {
@@ -69,8 +68,8 @@ class CyclesPreviewRect : public TextureRect {
 	}
 
 public:
-	CyclesPreviewRect(SubViewport *p_viewport, Camera3D *p_camera) :
-			viewport_id(p_viewport->get_instance_id()), camera_id(p_camera->get_instance_id()), was_transparent(p_viewport->has_transparent_background()) {
+	CyclesPreviewRect(SubViewport *p_viewport, Camera3D *p_editor_camera) :
+			viewport_id(p_viewport->get_instance_id()), was_transparent(p_viewport->has_transparent_background()), was_3d_disabled(p_viewport->is_3d_disabled()) {
 		set_name("CyclesViewportPreview");
 		set_mouse_filter(MOUSE_FILTER_IGNORE);
 		set_expand_mode(EXPAND_IGNORE_SIZE);
@@ -83,19 +82,22 @@ public:
 		set_material(display);
 
 		p_viewport->set_transparent_background(true);
-		apply_mask(p_camera);
-		RS::get_singleton()->connect(SNAME("frame_pre_draw"), callable_mp(this, &CyclesPreviewRect::before_draw));
-	}
-
-	bool matches(SubViewport *p_viewport, Camera3D *p_camera) const {
-		return viewport_id == p_viewport->get_instance_id() && camera_id == p_camera->get_instance_id();
+		if (p_editor_camera) {
+			camera_id = p_editor_camera->get_instance_id();
+			apply_mask(p_editor_camera);
+			RS::get_singleton()->connect(SNAME("frame_pre_draw"), callable_mp(this, &CyclesPreviewRect::before_draw));
+		} else {
+			// The same scene camera may drive several views and the game. Only
+			// suppress this viewport's native image, never mask that shared RID.
+			p_viewport->set_disable_3d(true);
+		}
 	}
 
 	void update_frame(const Ref<Image> &p_frame, float p_exposure, bool p_filmic) {
 		if (frame_id != p_frame->get_instance_id()) {
-			Ref<ImageTexture> texture = get_texture();
-			if (texture.is_valid() && texture->get_size() == Size2(p_frame->get_size())) {
-				texture->update(p_frame);
+			Ref<ImageTexture> image_texture = get_texture();
+			if (image_texture.is_valid() && image_texture->get_size() == Size2(p_frame->get_size())) {
+				image_texture->update(p_frame);
 			} else {
 				set_texture(ImageTexture::create_from_image(p_frame));
 			}
@@ -110,6 +112,9 @@ public:
 			RS::get_singleton()->camera_set_cull_mask(camera->get_camera(), camera->get_cull_mask());
 		}
 		if (SubViewport *viewport = ObjectDB::get_instance<SubViewport>(viewport_id)) {
+			if (camera_id.is_null()) {
+				viewport->set_disable_3d(was_3d_disabled);
+			}
 			viewport->set_transparent_background(was_transparent);
 		}
 	}
@@ -117,32 +122,26 @@ public:
 
 } // namespace
 
-bool CyclesViewportLayer::show_frame(SubViewport *p_viewport, Camera3D *p_camera, const Ref<Image> &p_frame, float p_exposure, bool p_filmic) {
-	// A scene camera being previewed is not a child of the editor viewport.
-	if (!p_viewport || !p_camera || p_viewport != EditorInterface::get_singleton()->get_editor_viewport_3d(0) ||
-			p_camera->get_parent() != p_viewport || p_viewport->get_camera_3d() != p_camera ||
-			p_frame.is_null() || p_frame->is_empty() || p_frame->get_format() != Image::FORMAT_RGBAH) {
-		clear();
-		return false;
-	}
+CyclesViewportLayer::CyclesViewportLayer(unsigned int p_index) :
+		depth_mask(1u << (Node3DEditorViewport::GIZMO_BASE_LAYER + p_index)) {
+}
 
-	CyclesPreviewRect *preview = preview_id.is_valid() ? static_cast<CyclesPreviewRect *>(ObjectDB::get_instance(preview_id)) : nullptr;
-	if (!preview || !preview->matches(p_viewport, p_camera)) {
-		clear();
-		SubViewportContainer *container = Object::cast_to<SubViewportContainer>(p_viewport->get_parent());
-		if (!container || !container->get_parent()) {
-			return false;
-		}
-		// Keep both the transparent 3D editor layers and the input surface above us.
-		Node *parent = container->get_parent();
-		preview = memnew(CyclesPreviewRect(p_viewport, p_camera));
-		preview_id = preview->get_instance_id();
-		parent->add_child(preview);
-		parent->move_child(preview, container->get_index());
-		preview->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
-	}
+void CyclesViewportLayer::attach(Node3DEditorViewport *p_editor) {
+	clear();
+	SubViewport *viewport = p_editor->get_viewport_node();
+	scene_camera = p_editor->get_view_camera_3d() != p_editor->get_camera_3d();
+	CyclesPreviewRect *preview = memnew(CyclesPreviewRect(viewport, scene_camera ? nullptr : p_editor->get_camera_3d()));
+	preview_id = preview->get_instance_id();
+	// Keep the transparent editor layers and the input surface above the frame.
+	p_editor->add_child(preview);
+	p_editor->move_child(preview, viewport->get_parent()->get_index());
+	preview->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
+}
+
+void CyclesViewportLayer::show_frame(const Ref<Image> &p_frame, float p_exposure, bool p_filmic) {
+	auto *preview = static_cast<CyclesPreviewRect *>(ObjectDB::get_instance(preview_id));
+	ERR_FAIL_NULL(preview);
 	preview->update_frame(p_frame, p_exposure, p_filmic);
-	return true;
 }
 
 // Draw depth before the grid and translucent helper lines. Reuse Godot's vertex
@@ -160,6 +159,9 @@ void CyclesViewportLayer::sync_depth(const LocalVector<GeometryInstance3D *> &p_
 	RenderingServer *rs = RenderingServer::get_singleton();
 	uint32_t used = 0;
 	for (GeometryInstance3D *geometry : p_geometry) {
+		if (scene_camera) {
+			break; // No native grid or gizmos in camera preview.
+		}
 		MeshInstance3D *single = Object::cast_to<MeshInstance3D>(geometry);
 		MultiMeshInstance3D *multi = Object::cast_to<MultiMeshInstance3D>(geometry);
 		if (!geometry->get_base().is_valid() || geometry->get_transparency() > 0) {
@@ -198,7 +200,7 @@ void fragment() {
 		}
 		if (used == depth_instances.size()) {
 			RID instance = rs->instance_create();
-			rs->instance_set_layer_mask(instance, 1u << Node3DEditorViewport::GIZMO_BASE_LAYER);
+			rs->instance_set_layer_mask(instance, depth_mask);
 			rs->instance_geometry_set_cast_shadows_setting(instance, RSE::SHADOW_CASTING_SETTING_OFF);
 			rs->instance_geometry_set_material_override(instance, depth_material->get_rid());
 			depth_instances.push_back({ instance, RID(), RID() });

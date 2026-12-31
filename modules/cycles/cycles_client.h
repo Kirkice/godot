@@ -30,6 +30,7 @@ public:
 	bool begin_bake(uint32_t p_device, gcrs::SceneData &&p_scene);
 	bool bake(uint32_t p_samples, const gcrs::RenderSettings &p_settings, const std::vector<gcrs::BakeTarget> &p_targets, gcrs::BakeMode p_mode, const std::vector<gcrs::Vec3> &p_probes = {});
 	Ref<Image> take_preview();
+	uint32_t get_preview_samples() const;
 	bool preview_failed() const;
 	const gcrs::RenderSettings &get_frame_settings() const;
 	void pause();
@@ -37,6 +38,7 @@ public:
 	void cancel();
 	State get_state() const;
 	const Vector<Device> &get_devices() const;
+	static const char *get_device_backend(uint32_t p_device);
 	float get_progress() const; // 0..1
 	String get_status() const;
 	Ref<Image> get_frame() const; // Linear RGBAF, retained until next successful render.

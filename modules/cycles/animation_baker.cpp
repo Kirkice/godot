@@ -264,7 +264,7 @@ void CyclesEditorPlugin::_create_animation_window() {
 	VBoxContainer *layout = memnew(VBoxContainer);
 	animation_window->add_child(layout);
 	layout->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT, Control::PRESET_MODE_MINSIZE, 12 * EDSCALE);
-	Label *hint = memnew(Label(TTR("Start the server and choose a device in the dock. Uses Offline settings. Samples scene properties only, without scripts, audio or nested playback.")));
+	Label *hint = memnew(Label(TTR("Uses the device and output settings in the Cycles dock. Samples scene properties only, without scripts, audio or nested playback.")));
 	hint->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	layout->add_child(hint);
 	GridContainer *grid = memnew(GridContainer);
@@ -307,7 +307,7 @@ void CyclesEditorPlugin::_create_animation_window() {
 	animation_directory = memnew(LineEdit);
 	animation_directory->set_text("user://cycles_animation");
 	field(animation_directory, "AnimationDirectory", TTR("Output Directory"));
-	layout->add_child(memnew(Label(TTR("frame_000000.exr, frame_000001.exr, … (never overwrites)"))));
+	layout->add_child(memnew(Label(TTR("frame_000000.exr, frame_000001.exr, ... (never overwrites)"))));
 	HBoxContainer *actions = memnew(HBoxContainer);
 	layout->add_child(actions);
 	animation_render = memnew(Button(TTR("Render Animation")));

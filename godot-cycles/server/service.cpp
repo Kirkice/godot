@@ -9,6 +9,7 @@
 #include "preview_display.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <future>
@@ -239,6 +240,9 @@ class Service {
   uint64_t active_id_ = 0;
   uint32_t progress_ = 0;
   enum class State { Running, Pausing, Paused } state_ = State::Running;
+  // Background sessions skip Cycles' viewport pause loop. Park at a progress
+  // callback and acknowledge only once the render thread reaches it.
+  std::atomic<State> offline_gate_{State::Running};
   uint64_t scene_id_ = 1, revision_ = 1;
   SceneData snapshot_;
   uint32_t bake_bytes_ = 0;
@@ -279,6 +283,13 @@ class Service {
     }
   }
 
+  void resume_offline()
+  {
+    if (offline_gate_.exchange(State::Running) == State::Paused) {
+      offline_gate_.notify_all();
+    }
+  }
+
   void cancel_job()
   {
     if (bake_.valid()) {
@@ -286,6 +297,8 @@ class Service {
       bake_.get(); // Return buffer ownership before CANCELED or unmap.
     }
     if (job_) {
+      // PathTrace::cancel may wait for the worker inside the progress callback.
+      resume_offline();
       job_->cancel(true);
       job_.reset();
     }
@@ -412,6 +425,15 @@ class Service {
       target_samples_ = request.samples;
     }
     else {
+      offline_gate_ = State::Running;
+      job_->progress.set_update_callback([this] {
+        if (offline_gate_ == State::Pausing) {
+          State expected = State::Pausing;
+          if (offline_gate_.compare_exchange_strong(expected, State::Paused)) {
+            offline_gate_.wait(State::Paused);
+          }
+        }
+      });
       auto output = std::make_unique<FrameOutput>(frame_, snapshot_.settings);
       output_ = output.get();
       job_->set_output_driver(std::move(output));
@@ -498,11 +520,21 @@ class Service {
       return send_record(event(Type::CANCELED, active_id_));
     }
     if (request.type == Type::PAUSE) {
-      job_->set_pause(true);
+      if (job_->display) {
+        job_->set_pause(true);
+      }
+      else if (state_ == State::Running) {
+        offline_gate_ = State::Pausing;
+      }
       state_ = State::Pausing;
       return true;
     }
-    job_->set_pause(false);
+    if (job_->display) {
+      job_->set_pause(false);
+    }
+    else {
+      resume_offline();
+    }
     state_ = State::Running;
     return send_record(event(Type::RESUMED, active_id_));
   }
@@ -584,13 +616,9 @@ class Service {
     if (state_ == State::Paused) {
       return true;
     }
-    if (state_ == State::Pausing) {
-      ccl::string status, detail;
-      job_->progress.get_status(status, detail);
-      if (status == "Rendering Paused") {
-        state_ = State::Paused;
-        return send_record(event(Type::PAUSED, active_id_));
-      }
+    if (state_ == State::Pausing && offline_gate_ == State::Paused) {
+      state_ = State::Paused;
+      return send_record(event(Type::PAUSED, active_id_));
     }
     return report_progress(uint32_t(job_->progress.get_progress() * 10000));
   }

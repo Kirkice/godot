@@ -300,6 +300,7 @@ private:
 
 	RichTextLabel *tooltip_panel = nullptr;
 
+	VBoxContainer *top_left_vbox = nullptr;
 	VBoxContainer *top_right_vbox = nullptr;
 	VBoxContainer *bottom_center_vbox = nullptr;
 	ViewportNavigationControl *position_control = nullptr;
@@ -577,8 +578,11 @@ public:
 
 	SubViewport *get_viewport_node() { return viewport; }
 	Camera3D *get_camera_3d() { return camera; } // return the default camera object.
+	// Camera previews are attached directly to the rendering server, not to the SubViewport node.
+	Camera3D *get_view_camera_3d() const { return previewing ? previewing : camera; }
 	bool is_previewing_camera() const { return previewing != nullptr || previewing_cinema; }
 	Control *get_surface() { return surface; }
+	VBoxContainer *get_top_left_vbox() const { return top_left_vbox; }
 	Ref<View3DController> get_controller() { return view_3d_controller; }
 
 	Node3DEditorViewport(Node3DEditor *p_spatial_editor, int p_index);
