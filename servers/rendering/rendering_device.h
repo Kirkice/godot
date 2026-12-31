@@ -731,6 +731,7 @@ private:
 
 public:
 	RID sampler_create(const SamplerState &p_state);
+	bool sampler_is_valid(RID p_sampler) const { return sampler_owner.owns(p_sampler); }
 	bool sampler_is_format_supported_for_filter(DataFormat p_format, SamplerFilter p_sampler_filter) const;
 
 	/**********************/
@@ -1061,6 +1062,7 @@ public:
 		return uniform_buffer_create(p_size_bytes, p_data, p_creation_bits);
 	}
 
+	bool buffer_matches(RID p_buffer, uint32_t p_size, bool p_uniform, BitField<StorageBufferUsage> p_usage, bool p_writable = false);
 	RID storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data = {}, BitField<StorageBufferUsage> p_usage = 0, BitField<BufferCreationBits> p_creation_bits = 0);
 	RID _storage_buffer_create(uint32_t p_size_bytes, const Vector<uint8_t> &p_data, BitField<StorageBufferUsage> p_usage = 0, BitField<BufferCreationBits> p_creation_bits = 0) {
 		return storage_buffer_create(p_size_bytes, p_data, p_usage, p_creation_bits);
@@ -1199,6 +1201,7 @@ public:
 	 */
 	RID uniform_set_create(const VectorView<Uniform> &p_uniforms, RID p_shader, uint32_t p_shader_set, bool p_linear_pool = false);
 	bool uniform_set_is_valid(RID p_uniform_set);
+	bool uniform_set_matches_shader(RID p_uniform_set, RID p_shader, uint32_t p_set);
 	void uniform_set_set_invalidation_callback(RID p_uniform_set, InvalidationCallback p_callback, void *p_userdata);
 
 	bool uniform_sets_have_linear_pools() const;
@@ -1219,18 +1222,18 @@ public:
 	// was not supplied as intended.
 private:
 	struct RenderPipeline {
-		// Cached values for validation.
-#ifdef DEBUG_ENABLED
 		struct Validation {
 			FramebufferFormatID framebuffer_format;
-			uint32_t render_pass = 0;
-			uint32_t dynamic_state = 0;
 			VertexFormatID vertex_format;
+			uint32_t render_pass = 0;
+			uint8_t primitive_minimum = 0;
+			uint8_t primitive_divisor = 0;
+			bool writes_depth_stencil = false;
+#ifdef DEBUG_ENABLED
 			bool uses_restart_indices = false;
-			uint32_t primitive_minimum = 0;
-			uint32_t primitive_divisor = 0;
-		} validation;
+			uint32_t dynamic_state = 0;
 #endif
+		} validation;
 		// Actual pipeline.
 		RID shader;
 		RDD::ShaderID shader_driver_id;
@@ -1286,6 +1289,20 @@ public:
 
 	RID compute_pipeline_create(RID p_shader, const Vector<PipelineSpecializationConstant> &p_specialization_constants = Vector<PipelineSpecializationConstant>());
 	bool compute_pipeline_is_valid(RID p_pipeline);
+
+	// Non-owning reflection for render-thread clients. Valid for the lifetime of the pipeline.
+	struct PipelineInfo {
+		RID shader;
+		const ShaderReflection *reflection = nullptr;
+		const Vector<AttachmentFormat> *attachments = nullptr;
+		const FramebufferPass *single_pass = nullptr;
+		uint32_t view_count = 0;
+		uint32_t primitive_minimum = 0;
+		uint32_t primitive_divisor = 0;
+		bool uses_vertex_format = false;
+		bool writes_depth_stencil = false;
+	};
+	PipelineInfo pipeline_get_info(RID p_pipeline, PipelineType p_type);
 
 	struct PipelineShader {
 		RID shader;
@@ -1696,6 +1713,9 @@ public:
 	void compute_list_add_barrier(ComputeListID p_list);
 
 	void compute_list_end();
+
+	bool can_begin_command_list() const;
+	void draw_command_synchronize();
 
 private:
 	/*************************/

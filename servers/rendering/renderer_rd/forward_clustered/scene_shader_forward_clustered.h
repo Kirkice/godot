@@ -42,12 +42,19 @@ private:
 	static SceneShaderForwardClustered *singleton;
 	static Mutex singleton_mutex;
 
+	String scene_defines;
+	Vector<uint64_t> scene_dynamic_buffers;
+	SceneForwardClusteredShaderRD *deferred_lighting_shader = nullptr;
+	RID deferred_lighting_version;
+	bool force_vertex_shading = false;
+
 public:
 	enum ShaderGroup {
 		SHADER_GROUP_BASE, // Always compiled at the beginning.
 		SHADER_GROUP_ADVANCED,
 		SHADER_GROUP_MULTIVIEW,
 		SHADER_GROUP_ADVANCED_MULTIVIEW,
+		SHADER_GROUP_DEFERRED,
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -74,6 +81,15 @@ public:
 		SHADER_COLOR_PASS_FLAG_COUNT = 1 << 5
 	};
 
+	// Only single-view, non-lightmapped opaque draws have G-buffer variants.
+	static constexpr uint16_t GBUFFER_VERSION_BASE = ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + SHADER_COLOR_PASS_FLAG_COUNT;
+	enum ShaderGBufferPassFlags {
+		SHADER_GBUFFER_PASS_FLAG_UBERSHADER = 1 << 0,
+		SHADER_GBUFFER_PASS_FLAG_SEPARATE_SPECULAR = 1 << 1,
+		SHADER_GBUFFER_PASS_FLAG_MOTION_VECTORS = 1 << 2,
+		SHADER_GBUFFER_PASS_FLAG_COUNT = 1 << 3,
+	};
+
 	enum PipelineVersion {
 		PIPELINE_VERSION_DEPTH_PASS,
 		PIPELINE_VERSION_DEPTH_PASS_DP,
@@ -94,7 +110,8 @@ public:
 		PIPELINE_COLOR_PASS_FLAG_LIGHTMAP = 1 << 2,
 		PIPELINE_COLOR_PASS_FLAG_MULTIVIEW = 1 << 3,
 		PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS = 1 << 4,
-		PIPELINE_COLOR_PASS_FLAG_OPTIONS = 5,
+		PIPELINE_COLOR_PASS_FLAG_GBUFFER = 1 << 5,
+		PIPELINE_COLOR_PASS_FLAG_OPTIONS = 6,
 		PIPELINE_COLOR_PASS_FLAG_COMBINATIONS = 1 << PIPELINE_COLOR_PASS_FLAG_OPTIONS,
 	};
 
@@ -222,7 +239,7 @@ public:
 
 		RID version;
 
-		static const uint32_t VERTEX_INPUT_MASKS_SIZE = ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + SHADER_COLOR_PASS_FLAG_COUNT;
+		static const uint32_t VERTEX_INPUT_MASKS_SIZE = GBUFFER_VERSION_BASE + SHADER_GBUFFER_PASS_FLAG_COUNT;
 		std::atomic<uint64_t> vertex_input_masks[VERTEX_INPUT_MASKS_SIZE] = {};
 
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
@@ -257,6 +274,7 @@ public:
 		bool wireframe = false;
 
 		bool unshaded = false;
+		bool supports_deferred = false;
 		bool uses_vertex = false;
 		bool uses_position = false;
 		bool uses_sss = false;
@@ -387,6 +405,9 @@ public:
 	void set_default_specialization(const ShaderSpecialization &p_specialization);
 	void enable_multiview_shader_group();
 	void enable_advanced_shader_group(bool p_needs_multiview = false);
+	void enable_deferred_shader_group();
+	RID get_deferred_lighting_shader(bool p_separate_specular);
+	RID get_deferred_shadow_shader();
 	bool is_multiview_shader_group_enabled() const;
 	bool is_advanced_shader_group_enabled(bool p_multiview) const;
 	uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);

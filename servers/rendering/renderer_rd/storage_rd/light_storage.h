@@ -852,13 +852,13 @@ public:
 
 		return blend_splits;
 	}
-	bool has_directional_shadows(const uint32_t p_directional_light_count) {
-		for (uint32_t i = 0; i < p_directional_light_count; i++) {
+	uint32_t first_shadowed_directional_light(uint32_t p_count) const {
+		for (uint32_t i = 0; i < p_count; i++) {
 			if (directional_lights[i].shadow_opacity > 0.001) {
-				return true;
+				return i;
 			}
 		}
-		return false;
+		return UINT32_MAX;
 	}
 	void update_light_buffers(RenderDataRD *p_render_data, const PagedArray<RID> &p_lights, const Transform3D &p_camera_transform, RID p_shadow_atlas, bool p_using_shadows, uint32_t &r_directional_light_count, uint32_t &r_positional_light_count, bool &r_directional_light_soft_shadows);
 

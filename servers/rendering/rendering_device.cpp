@@ -1510,6 +1510,12 @@ void RenderingDevice::buffer_flush(RID p_buffer) {
 	driver->buffer_flush(buffer->driver_id);
 }
 
+bool RenderingDevice::buffer_matches(RID p_buffer, uint32_t p_size, bool p_uniform, BitField<StorageBufferUsage> p_usage, bool p_writable) {
+	const Buffer *buffer = p_uniform ? uniform_buffer_owner.get_or_null(p_buffer) : storage_buffer_owner.get_or_null(p_buffer);
+	return buffer && buffer->size == p_size && (!p_writable || !buffer->usage.has_flag(RDD::BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT)) &&
+			(!p_usage.has_flag(STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT) || buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT));
+}
+
 RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<StorageBufferUsage> p_usage, BitField<BufferCreationBits> p_creation_bits) {
 	ERR_FAIL_COND_V(p_data.size() && (uint32_t)p_data.size() != p_size_bytes, RID());
 
@@ -4938,6 +4944,16 @@ bool RenderingDevice::uniform_set_is_valid(RID p_uniform_set) {
 	return uniform_set_owner.owns(p_uniform_set);
 }
 
+bool RenderingDevice::uniform_set_matches_shader(RID p_uniform_set, RID p_shader, uint32_t p_set) {
+	_THREAD_SAFE_METHOD_
+
+	const Shader *shader = shader_owner.get_or_null(p_shader);
+	const UniformSet *uniform_set = uniform_set_owner.get_or_null(p_uniform_set);
+	// Use the same interned layout as draw/dispatch validation, including dynamic bindings.
+	return shader && uniform_set && p_set < MAX_UNIFORM_SETS && p_set < driver->limit_get(LIMIT_MAX_BOUND_UNIFORM_SETS) &&
+			p_set < uint32_t(shader->set_formats.size()) && uniform_set->format != 0 && uniform_set->format == shader->set_formats[p_set];
+}
+
 void RenderingDevice::uniform_set_set_invalidation_callback(RID p_uniform_set, InvalidationCallback p_callback, void *p_userdata) {
 	_THREAD_SAFE_METHOD_
 
@@ -5108,16 +5124,22 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 
 #ifdef DEBUG_ENABLED
 	pipeline.validation.dynamic_state = p_dynamic_state_flags;
+	pipeline.validation.uses_restart_indices = p_render_primitive == RENDER_PRIMITIVE_TRIANGLE_STRIPS_WITH_RESTART_INDEX;
+#endif
 	pipeline.validation.framebuffer_format = p_framebuffer_format;
 	pipeline.validation.render_pass = p_for_render_pass;
 	pipeline.validation.vertex_format = p_vertex_format;
-	pipeline.validation.uses_restart_indices = p_render_primitive == RENDER_PRIMITIVE_TRIANGLE_STRIPS_WITH_RESTART_INDEX;
+	auto stencil_writes = [](const PipelineDepthStencilState::StencilOperationState &p_op) {
+		return p_op.write_mask && (p_op.fail != STENCIL_OP_KEEP || p_op.pass != STENCIL_OP_KEEP || p_op.depth_fail != STENCIL_OP_KEEP);
+	};
+	pipeline.validation.writes_depth_stencil = p_depth_stencil_state.enable_depth_write ||
+			(p_depth_stencil_state.enable_stencil && (stencil_writes(p_depth_stencil_state.front_op) || stencil_writes(p_depth_stencil_state.back_op)));
 
-	static const uint32_t primitive_divisor[RENDER_PRIMITIVE_MAX] = {
+	static const uint8_t primitive_divisor[RENDER_PRIMITIVE_MAX] = {
 		1, 2, 1, 1, 1, 3, 1, 1, 1, 1, 1
 	};
 	pipeline.validation.primitive_divisor = primitive_divisor[p_render_primitive];
-	static const uint32_t primitive_minimum[RENDER_PRIMITIVE_MAX] = {
+	static const uint8_t primitive_minimum[RENDER_PRIMITIVE_MAX] = {
 		1,
 		2,
 		2,
@@ -5131,7 +5153,6 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 		1,
 	};
 	pipeline.validation.primitive_minimum = primitive_minimum[p_render_primitive];
-#endif
 
 	// Create ID to associate with this pipeline.
 	RID id = render_pipeline_owner.make_rid(pipeline);
@@ -5146,6 +5167,40 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 	}
 
 	return id;
+}
+
+RenderingDevice::PipelineInfo RenderingDevice::pipeline_get_info(RID p_pipeline, PipelineType p_type) {
+	_THREAD_SAFE_METHOD_
+
+	PipelineInfo info;
+	if (p_type == PIPELINE_TYPE_COMPUTE) {
+		const ComputePipeline *pipeline = compute_pipeline_owner.get_or_null(p_pipeline);
+		if (!pipeline) {
+			return info;
+		}
+		info.shader = pipeline->shader;
+	} else if (p_type == PIPELINE_TYPE_RASTERIZATION) {
+		const RenderPipeline *pipeline = render_pipeline_owner.get_or_null(p_pipeline);
+		if (!pipeline) {
+			return info;
+		}
+		info.shader = pipeline->shader;
+		const RenderPipeline::Validation &validation = pipeline->validation;
+		const FramebufferFormatKey &format = framebuffer_formats[validation.framebuffer_format].E->key();
+		info.attachments = &format.attachments;
+		if (format.passes.size() == 1) {
+			info.single_pass = format.passes.ptr();
+		}
+		info.view_count = format.view_count;
+		info.uses_vertex_format = validation.vertex_format != INVALID_ID;
+		info.writes_depth_stencil = validation.writes_depth_stencil;
+		info.primitive_minimum = validation.primitive_minimum;
+		info.primitive_divisor = validation.primitive_divisor;
+	} else {
+		return info;
+	}
+	info.reflection = shader_owner.get_or_null(info.shader);
+	return info;
 }
 
 bool RenderingDevice::render_pipeline_is_valid(RID p_pipeline) {
@@ -6784,6 +6839,15 @@ void RenderingDevice::raytracing_list_end() {
 /***********************/
 /**** COMPUTE LISTS ****/
 /***********************/
+
+bool RenderingDevice::can_begin_command_list() const {
+	return render_thread_id == Thread::get_caller_id() && !draw_list.active && !compute_list.active && !raytracing_list.active;
+}
+
+void RenderingDevice::draw_command_synchronize() {
+	ERR_RENDER_THREAD_GUARD();
+	draw_graph.add_synchronization();
+}
 
 RenderingDevice::ComputeListID RenderingDevice::compute_list_begin() {
 	ERR_RENDER_THREAD_GUARD_V(INVALID_ID);

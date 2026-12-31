@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "render_forward_clustered.h"
+#include "render_deferred.h"
 
 #include "core/config/project_settings.h"
 #include "servers/rendering/per_object_shadow.h"
@@ -359,6 +360,13 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			continue;
 		}
 
+		if constexpr (p_pass_mode == PASS_MODE_COLOR && !(p_color_pass_flags & COLOR_PASS_FLAG_TRANSPARENT)) {
+			if (p_params->subset != RenderListParameters::ALL && (p_params->subset == RenderListParameters::GBUFFER) != bool(element_info.deferred)) {
+				i += element_info.repeat - 1;
+				continue;
+			}
+		}
+
 		if (surf->owner->instance_count == 0) {
 			continue;
 		}
@@ -469,6 +477,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW;
 				}
 
+				if (p_params->subset == RenderListParameters::GBUFFER) {
+					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_GBUFFER;
+				}
 				pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS;
 			} break;
 			case PASS_MODE_SHADOW:
@@ -1765,7 +1776,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 
 	if (rb_data.is_valid()) {
 		RENDER_TIMESTAMP("Update Volumetric Fog");
-		bool directional_shadows = RendererRD::LightStorage::get_singleton()->has_directional_shadows(directional_light_count);
+		bool directional_shadows = light_storage->first_shadowed_directional_light(directional_light_count) != UINT32_MAX;
 		_update_volumetric_fog(rb, p_render_data->environment, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, p_render_data->scene_data->prev_cam_transform.affine_inverse(), p_render_data->shadow_atlas, directional_light_count, directional_shadows, positional_light_count, p_render_data->voxel_gi_count, *p_render_data->fog_volumes);
 	}
 }
@@ -2208,7 +2219,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool debug_sdfgi_probes = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_SDFGI_PROBES;
 	object_shadow_layers = 0;
 	const bool using_object_shadows = !is_reflection_probe && !PerObjectShadow::get_frame().projections.is_empty() && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED;
-	bool force_depth_pre_pass = scene_state.used_opaque_stencil || using_ssao || using_ssr || using_sscs || using_ssil || using_object_shadows;
+	RenderDeferred::ViewPlan deferred_plan = deferred ? deferred->plan(p_render_data, depth_framebuffer) : RenderDeferred::ViewPlan();
+	bool force_depth_pre_pass = deferred_plan.active() || scene_state.used_opaque_stencil || using_ssao || using_ssr || using_sscs || using_ssil || using_object_shadows;
 	bool depth_pre_pass = (force_depth_pre_pass || scene_shader.depth_prepass_enabled) && depth_framebuffer.is_valid();
 
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
@@ -2332,7 +2344,13 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
 			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, opaque_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
-			_render_list_with_draw_list(&render_list_params, opaque_framebuffer, RD::DrawFlags(load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0u, p_render_data->render_region);
+			// The directional UBO order is only known after _pre_opaque_render().
+			if (deferred_plan.active()) {
+				deferred_plan.shadow_light = RendererRD::LightStorage::get_singleton()->first_shadowed_directional_light(p_render_data->directional_light_count);
+			}
+			if (!deferred_plan.active() || !deferred->render(deferred_plan, render_list_params, rb, rb_data, opaque_framebuffer, load_color, clear_color)) {
+				_render_list_with_draw_list(&render_list_params, opaque_framebuffer, RD::DrawFlags(load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0u, p_render_data->render_region);
+			}
 		}
 
 		RD::get_singleton()->draw_command_end_label();
@@ -5340,6 +5358,9 @@ RenderForwardClustered::RenderForwardClustered() {
 #endif
 
 		scene_shader.init(defines);
+		if (int(GLOBAL_GET("rendering/renderer/clustered_path")) == 1) {
+			deferred = memnew(RenderDeferred(*this, force_vertex_shading));
+		}
 	}
 
 	/* shadow sampler */
@@ -5438,6 +5459,10 @@ RenderForwardClustered::RenderForwardClustered() {
 }
 
 RenderForwardClustered::~RenderForwardClustered() {
+	if (deferred) {
+		memdelete(deferred);
+	}
+
 	if (object_shadow_resolve) {
 		memdelete(object_shadow_resolve);
 	}

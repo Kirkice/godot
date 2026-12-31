@@ -64,8 +64,12 @@
 
 namespace RendererSceneRenderImplementation {
 
+class RenderDeferred;
+
 class RenderForwardClustered : public RendererSceneRenderRD {
 	friend SceneShaderForwardClustered;
+	friend class RenderDeferred;
+	RenderDeferred *deferred = nullptr;
 
 	enum {
 		SCENE_UNIFORM_SET = 0,
@@ -235,6 +239,8 @@ private:
 	struct RenderElementInfo;
 
 	struct RenderListParameters {
+		enum OpaqueSubset { ALL, GBUFFER, FORWARD_ONLY };
+		OpaqueSubset subset = ALL;
 		GeometryInstanceSurfaceDataCache **elements = nullptr;
 		RenderElementInfo *element_info = nullptr;
 		int element_count = 0;
@@ -491,6 +497,7 @@ private:
 
 				// This value is not part of the sort key as there are no more available bits.
 				uint32_t uses_lightmap_specular : 1;
+				uint32_t deferred : 1;
 			};
 			uint32_t value;
 		};

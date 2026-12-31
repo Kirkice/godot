@@ -113,8 +113,12 @@
 #endif // XR_DISABLED
 
 #ifdef TESTS_ENABLED
+#include "core/object/callable_mp.h"
 #include "servers/rendering/dummy/rasterizer_dummy.h"
 #include "tests/test_main.h"
+#ifdef RD_ENABLED
+#include "tests/servers/rendering/test_render_graph_gpu.h"
+#endif
 #endif
 
 #ifdef TOOLS_ENABLED
@@ -642,6 +646,9 @@ void Main::print_help(const char *p_binary) {
 #endif // TOOLS_ENABLED
 #ifdef TESTS_ENABLED
 	print_help_option("--test [--help]", "Run unit tests. Use --test --help for more information.\n");
+#ifdef RD_ENABLED
+	print_help_option("--test-render-graph-gpu", "Test RenderGraph on the selected rendering device and exit.\n");
+#endif
 #endif // TESTS_ENABLED
 	OS::get_singleton()->print("\n");
 }
@@ -3989,6 +3996,19 @@ int Main::start() {
 	OS::get_singleton()->benchmark_begin_measure("Startup", "Main::Start");
 
 	ERR_FAIL_COND_V(!_start_success, EXIT_FAILURE);
+
+#if defined(TESTS_ENABLED) && defined(RD_ENABLED)
+	// The doctest runner uses the dummy renderer; GPU readback needs a real display driver.
+	if (OS::get_singleton()->get_cmdline_args().find("--test-render-graph-gpu")) {
+		static bool passed = false;
+		rendering_server->call_on_render_thread(callable_mp_static(+[]() {
+			passed = RD::get_singleton() && TestRenderGraphGPU::run(RD::get_singleton());
+		}));
+		rendering_server->sync();
+		print_line(passed ? "RenderGraph GPU tests passed." : "RenderGraph GPU tests failed.");
+		return passed ? EXIT_SUCCESS : EXIT_FAILURE;
+	}
+#endif
 
 	bool has_icon = false;
 	String positional_arg;

@@ -3216,6 +3216,13 @@
 		<member name="rendering/reflections/specular_occlusion/enabled" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], reduces reflections based on ambient light.
 		</member>
+		<member name="rendering/renderer/clustered_path" type="int" setter="" getter="" default="0">
+			Selects the opaque shading path when [member rendering/renderer/rendering_method] is [code]forward_plus[/code]. [b]Forward+[/b] shades geometry directly. [b]Deferred[/b] stores material properties in a G-buffer and evaluates clustered direct lighting in screen space. This requires additional render targets and a depth prepass.
+			Transparent, lightmapped and unsupported materials still use forward shading. Views using 3D MSAA, multiview, variable rate shading or reflection probe capture use Forward+.
+		</member>
+		<member name="rendering/renderer/deferred_debug" type="int" setter="" getter="" default="0">
+			Replaces the shaded color of deferred surfaces with the selected G-buffer or lighting visualization. [b]Directional Shadow Mask[/b] shows visibility for the first shadow-casting directional light, from black (occluded) to white (visible or no shadow-casting directional light). Other surfaces use their normal shading. Only applies when [member rendering/renderer/clustered_path] is [b]Deferred[/b].
+		</member>
 		<member name="rendering/renderer/rendering_method" type="String" setter="" getter="" default="&quot;forward_plus&quot;">
 			Sets the renderer that will be used by the project. Options are:
 			[b]forward_plus[/b] (Forward+): High-end renderer designed for desktop devices. Has a higher base overhead, but scales well with complex scenes. Not suitable for older devices or mobile.

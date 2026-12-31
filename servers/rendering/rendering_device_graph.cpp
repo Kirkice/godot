@@ -2372,7 +2372,11 @@ void RenderingDeviceGraph::add_draw_list_usages(VectorView<ResourceTracker *> p_
 void RenderingDeviceGraph::add_draw_list_end() {
 	FramebufferCache *framebuffer_cache = draw_instruction_list.framebuffer_cache;
 	int32_t command_index;
-	uint32_t clear_values_size = sizeof(RDD::RenderPassClearValue) * draw_instruction_list.attachment_clear_values.size();
+	// The driver render pass and framebuffer omit unused attachment locations.
+	// Keep logical indices for load/store decisions, but pack clear values in
+	// the same physical order as FramebufferCache::textures.
+	const uint32_t clear_count = framebuffer_cache ? framebuffer_cache->textures.size() : draw_instruction_list.attachment_clear_values.size();
+	uint32_t clear_values_size = sizeof(RDD::RenderPassClearValue) * clear_count;
 	uint32_t trackers_count = framebuffer_cache != nullptr ? framebuffer_cache->trackers.size() : 0;
 	uint32_t trackers_and_ops_size = (sizeof(ResourceTracker *) + sizeof(RDD::AttachmentLoadOp) + sizeof(RDD::AttachmentStoreOp)) * trackers_count;
 	uint32_t instruction_data_size = draw_instruction_list.data.size();
@@ -2390,7 +2394,7 @@ void RenderingDeviceGraph::add_draw_list_end() {
 	command->breadcrumb = draw_instruction_list.breadcrumb;
 #endif
 	command->split_cmd_buffer = draw_instruction_list.split_cmd_buffer;
-	command->clear_values_count = draw_instruction_list.attachment_clear_values.size();
+	command->clear_values_count = clear_count;
 	command->trackers_count = trackers_count;
 
 	RDD::AttachmentStoreOp attachment_store_op_dont_care = RDD::ATTACHMENT_STORE_OP_DONT_CARE;
@@ -2406,7 +2410,7 @@ void RenderingDeviceGraph::add_draw_list_end() {
 	for (uint32_t i = 0; i < command->trackers_count; i++) {
 		ResourceTracker *resource_tracker = framebuffer_cache->trackers[i];
 		if (resource_tracker != nullptr) {
-			if (i < command->clear_values_count && i < attachment_op_count && draw_instruction_list.attachment_operations[i] == ATTACHMENT_OPERATION_CLEAR) {
+			if (i < attachment_op_count && draw_instruction_list.attachment_operations[i] == ATTACHMENT_OPERATION_CLEAR) {
 				load_ops[i] = RDD::ATTACHMENT_LOAD_OP_CLEAR;
 			} else if (i < attachment_op_count && draw_instruction_list.attachment_operations[i] == ATTACHMENT_OPERATION_IGNORE) {
 				load_ops[i] = RDD::ATTACHMENT_LOAD_OP_DONT_CARE;
@@ -2430,9 +2434,13 @@ void RenderingDeviceGraph::add_draw_list_end() {
 	}
 
 	RDD::RenderPassClearValue *clear_values = command->clear_values();
-	for (uint32_t i = 0; i < command->clear_values_count; i++) {
-		clear_values[i] = draw_instruction_list.attachment_clear_values[i];
+	uint32_t physical = 0;
+	for (uint32_t i = 0; i < attachment_op_count; ++i) {
+		if (!framebuffer_cache || trackers[i]) {
+			clear_values[physical++] = draw_instruction_list.attachment_clear_values[i];
+		}
 	}
+	DEV_ASSERT(physical == clear_count);
 
 	memcpy(command->instruction_data(), draw_instruction_list.data.ptr(), instruction_data_size);
 	_add_command_to_graph(draw_instruction_list.command_trackers.ptr(), draw_instruction_list.command_tracker_usages.ptr(), draw_instruction_list.command_trackers.size(), command_index, command);
