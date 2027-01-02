@@ -3975,27 +3975,16 @@ void GI::RenderBuffersGI::free_data() {
 	}
 }
 
-void GI::process_gi(Ref<RenderSceneBuffersRD> p_render_buffers, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices, RID p_environment, uint32_t p_view_count, const Projection *p_projections, const Vector3 *p_eye_offsets, const Transform3D &p_cam_transform, const PagedArray<RID> &p_voxel_gi_instances) {
-	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
-	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
-
-	ERR_FAIL_COND_MSG(p_view_count > 2, "Maximum of 2 views supported for Processing GI.");
-
-	RD::get_singleton()->draw_command_begin_label("GI Render");
-
-	ERR_FAIL_COND(p_render_buffers.is_null());
-
+Ref<GI::RenderBuffersGI> GI::prepare_gi(const Ref<RenderSceneBuffersRD> &p_render_buffers) {
 	Ref<RenderBuffersGI> rbgi = p_render_buffers->get_custom_data(RB_SCOPE_GI);
-	ERR_FAIL_COND(rbgi.is_null());
-
-	Size2i internal_size = p_render_buffers->get_internal_size();
+	ERR_FAIL_COND_V(rbgi.is_null(), Ref<RenderBuffersGI>());
 
 	if (rbgi->using_half_size_gi != half_resolution) {
 		p_render_buffers->clear_context(RB_SCOPE_GI);
 	}
 
 	if (!p_render_buffers->has_texture(RB_SCOPE_GI, RB_TEX_AMBIENT)) {
-		Size2i size = internal_size;
+		Size2i size = p_render_buffers->get_internal_size();
 		uint32_t usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
 
 		if (half_resolution) {
@@ -4008,6 +3997,18 @@ void GI::process_gi(Ref<RenderSceneBuffersRD> p_render_buffers, const RID *p_nor
 
 		rbgi->using_half_size_gi = half_resolution;
 	}
+	return rbgi;
+}
+
+void GI::process_gi(const Ref<RenderSceneBuffersRD> &p_render_buffers, const Ref<RenderBuffersGI> &rbgi, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices, const RenderDataRD *p_render_data) {
+	const RenderSceneDataRD &scene = *p_render_data->scene_data;
+	const uint32_t view_count = scene.view_count;
+	ERR_FAIL_COND_MSG(view_count > 2, "Maximum of 2 views supported for Processing GI.");
+
+	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	const Size2i internal_size = p_render_buffers->get_internal_size();
+	RD::get_singleton()->draw_command_begin_label("GI Render");
 
 	// Setup our scene data
 	{
@@ -4020,18 +4021,18 @@ void GI::process_gi(Ref<RenderSceneBuffersRD> p_render_buffers, const RID *p_nor
 		Projection correction;
 		correction.set_depth_correction(true);
 
-		for (uint32_t v = 0; v < p_view_count; v++) {
-			Projection temp = correction * p_projections[v];
+		for (uint32_t v = 0; v < view_count; v++) {
+			Projection temp = correction * scene.view_projection[v];
 
 			RendererRD::MaterialStorage::store_camera(temp.inverse(), scene_data.inv_projection[v]);
-			scene_data.eye_offset[v][0] = p_eye_offsets[v].x;
-			scene_data.eye_offset[v][1] = p_eye_offsets[v].y;
-			scene_data.eye_offset[v][2] = p_eye_offsets[v].z;
+			scene_data.eye_offset[v][0] = scene.view_eye_offset[v].x;
+			scene_data.eye_offset[v][1] = scene.view_eye_offset[v].y;
+			scene_data.eye_offset[v][2] = scene.view_eye_offset[v].z;
 			scene_data.eye_offset[v][3] = 0.0;
 		}
 
 		// Note that we will be ignoring the origin of this transform.
-		RendererRD::MaterialStorage::store_transform(p_cam_transform, scene_data.cam_transform);
+		RendererRD::MaterialStorage::store_transform(scene.cam_transform, scene_data.cam_transform);
 
 		scene_data.screen_size[0] = internal_size.x;
 		scene_data.screen_size[1] = internal_size.y;
@@ -4049,19 +4050,20 @@ void GI::process_gi(Ref<RenderSceneBuffersRD> p_render_buffers, const RID *p_nor
 
 	PushConstant push_constant;
 
-	push_constant.max_voxel_gi_instances = MIN((uint64_t)MAX_VOXEL_GI_INSTANCES, p_voxel_gi_instances.size());
+	push_constant.max_voxel_gi_instances = p_render_data->voxel_gi_count;
 	push_constant.high_quality_vct = voxel_gi_quality == RSE::VOXEL_GI_QUALITY_HIGH;
 
 	// these should be the same for all views
-	push_constant.orthogonal = p_projections[0].is_orthogonal();
-	push_constant.z_near = p_projections[0].get_z_near();
-	push_constant.z_far = p_projections[0].get_z_far();
+	const Projection &projection = scene.view_projection[0];
+	push_constant.orthogonal = projection.is_orthogonal();
+	push_constant.z_near = projection.get_z_near();
+	push_constant.z_far = projection.get_z_far();
 
-	// these are only used if we have 1 view, else we use the projections in our scene data
-	push_constant.proj_info[0] = -2.0f / (internal_size.x * p_projections[0].columns[0][0]);
-	push_constant.proj_info[1] = -2.0f / (internal_size.y * p_projections[0].columns[1][1]);
-	push_constant.proj_info[2] = (1.0f - p_projections[0].columns[2][0]) / p_projections[0].columns[0][0];
-	push_constant.proj_info[3] = (1.0f + p_projections[0].columns[2][1]) / p_projections[0].columns[1][1];
+	// These are only used if we have 1 view, else we use the projections in our scene data.
+	push_constant.proj_info[0] = -2.0f / (internal_size.x * projection.columns[0][0]);
+	push_constant.proj_info[1] = -2.0f / (internal_size.y * projection.columns[1][1]);
+	push_constant.proj_info[2] = (1.0f - projection.columns[2][0]) / projection.columns[0][0];
+	push_constant.proj_info[3] = (1.0f + projection.columns[2][1]) / projection.columns[1][1];
 
 	bool use_sdfgi = p_render_buffers->has_custom_data(RB_SCOPE_SDFGI);
 	bool use_voxel_gi_instances = push_constant.max_voxel_gi_instances > 0;
@@ -4075,7 +4077,7 @@ void GI::process_gi(Ref<RenderSceneBuffersRD> p_render_buffers, const RID *p_nor
 	if (rbgi->using_half_size_gi) {
 		pipeline_specialization |= SHADER_SPECIALIZATION_HALF_RES;
 	}
-	if (p_view_count > 1) {
+	if (view_count > 1) {
 		pipeline_specialization |= SHADER_SPECIALIZATION_USE_FULL_PROJECTION_MATRIX;
 	}
 	bool has_vrs_texture = p_render_buffers->has_texture(RB_SCOPE_VRS, RB_TEXTURE);
@@ -4093,7 +4095,7 @@ void GI::process_gi(Ref<RenderSceneBuffersRD> p_render_buffers, const RID *p_nor
 		mode = without_sampler ? MODE_VOXEL_GI_WITHOUT_SAMPLER : MODE_VOXEL_GI;
 	}
 
-	for (uint32_t v = 0; v < p_view_count; v++) {
+	for (uint32_t v = 0; v < view_count; v++) {
 		push_constant.view_index = v;
 
 		// setup our uniform set

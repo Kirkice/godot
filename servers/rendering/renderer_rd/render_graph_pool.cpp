@@ -90,12 +90,20 @@ Error ResourcePool::acquire(const LocalVector<Slot> &p_slots, LocalVector<RID> &
 	for (uint32_t i = allocations.size(); i > 0; --i) {
 		Allocation &allocation = allocations[i - 1];
 		const uint64_t age = frame - allocation.frame;
-		if (age > 2 * delay) {
+		if ((!reuse && age > 0) || age > 2 * delay) {
 			rd->free_rid(allocation.rid);
 			allocations.remove_at_unordered(i - 1);
 		} else {
-			// Pass indices are comparable only within one acquire, not across graphs.
-			allocation.available_at = age >= delay ? 0 : INVALID;
+			// A whole GPU-only attachment can be written again on the next frame:
+			// RD tracks the preceding sampling stages and transitions the same RID
+			// back to color output on its graphics queue. This is not a CPU fence.
+			// Keep the frame ring for other usages, and never compare pass indices
+			// across graphs recorded in the same frame.
+			const RD::TextureFormat &format = allocation.texture;
+			const bool tracked_attachment = allocation.kind == Kind::TEXTURE &&
+					format.usage_bits == (RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT) &&
+					format.texture_type == RD::TEXTURE_TYPE_2D && format.mipmaps == 1 && format.array_layers == 1;
+			allocation.available_at = reuse && age > 0 && (tracked_attachment || age >= delay) ? 0 : INVALID;
 		}
 	}
 	for (uint32_t i = views.size(); i > 0; --i) {
@@ -149,7 +157,7 @@ Error ResourcePool::acquire(const LocalVector<Slot> &p_slots, LocalVector<RID> &
 			match = &allocations[allocations.size() - 1];
 		}
 		match->frame = frame;
-		match->available_at = slot.last + 1;
+		match->available_at = reuse ? slot.last + 1 : INVALID;
 		r_physical[request.slot] = match->rid;
 	}
 	return OK;

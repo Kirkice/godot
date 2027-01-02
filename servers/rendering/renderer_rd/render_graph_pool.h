@@ -60,6 +60,7 @@ class ResourcePool {
 	};
 
 	RD *rd;
+	bool reuse = true;
 	LocalVector<Allocation> allocations;
 	LocalVector<View> views;
 	LocalVector<Request> requests;
@@ -73,6 +74,7 @@ public:
 
 	RD *get_device() const { return rd; }
 	uint32_t get_size() const { return allocations.size(); }
+	void set_reuse(bool p_enabled) { reuse = p_enabled; }
 	Error acquire(const LocalVector<Slot> &p_slots, LocalVector<RID> &r_physical);
 	static RD::TextureType view_type(const RD::TextureFormat &p_format, const Range &p_range);
 	RID view(RID p_texture, const Range &p_range);

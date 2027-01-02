@@ -30,6 +30,8 @@
 
 #include "scene_shader_forward_clustered.h"
 
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/deferred_lighting.glsl.gen.h"
+
 #include "core/config/project_settings.h"
 #include "core/math/math_defs.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
@@ -343,6 +345,9 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 				if (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS) {
 					flags |= SHADER_GBUFFER_PASS_FLAG_MOTION_VECTORS;
 				}
+				if (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_INLINE_INDEX) {
+					flags |= SHADER_GBUFFER_PASS_FLAG_INLINE_INDEX;
+				}
 				return GBUFFER_VERSION_BASE + flags;
 			}
 
@@ -495,9 +500,10 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 				depth_stencil_state.enable_depth_write = false; //alpha does not draw depth
 			}
 		} else {
-			// G0..G3 follow the three fixed color locations, including any unused slots.
+			// Three fixed color locations, three material targets and optionally the high index bits.
 			const bool gbuffer = p_pipeline_key.color_pass_flags & PIPELINE_COLOR_PASS_FLAG_GBUFFER;
-			blend_state = RD::PipelineColorBlendState::create_disabled(gbuffer ? 7 : 3);
+			const bool inline_index = p_pipeline_key.color_pass_flags & PIPELINE_COLOR_PASS_FLAG_INLINE_INDEX;
+			blend_state = RD::PipelineColorBlendState::create_disabled(gbuffer ? (inline_index ? 6 : 7) : 3);
 
 			if (depth_pre_pass_enabled || gbuffer) {
 				// We already have a depth from the depth pre-pass, there is no need to write it again.
@@ -674,6 +680,11 @@ SceneShaderForwardClustered::SceneShaderForwardClustered() {
 SceneShaderForwardClustered::~SceneShaderForwardClustered() {
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 
+	if (deferred_compute_shader) {
+		deferred_compute_shader->version_free(deferred_compute_version);
+		memdelete(deferred_compute_shader);
+	}
+
 	if (deferred_lighting_shader) {
 		deferred_lighting_shader->version_free(deferred_lighting_version);
 		memdelete(deferred_lighting_shader);
@@ -757,7 +768,11 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			if (i & SHADER_GBUFFER_PASS_FLAG_MOTION_VECTORS) {
 				version += "\n#define MOTION_VECTORS\n";
 			}
-			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_DEFERRED, version, false));
+			const bool inline_index = i & SHADER_GBUFFER_PASS_FLAG_INLINE_INDEX;
+			if (inline_index) {
+				version += "\n#define GBUFFER_INLINE_INDEX\n";
+			}
+			shader_versions.push_back(ShaderRD::VariantDefine(inline_index ? SHADER_GROUP_DEFERRED_INLINE_INDEX : SHADER_GROUP_DEFERRED, version, false));
 		}
 
 		scene_defines = p_defines;
@@ -1117,12 +1132,14 @@ void SceneShaderForwardClustered::enable_advanced_shader_group(bool p_needs_mult
 	shader.enable_group(SHADER_GROUP_ADVANCED);
 }
 
-void SceneShaderForwardClustered::enable_deferred_shader_group() {
-	if (shader.is_group_enabled(SHADER_GROUP_DEFERRED)) {
+void SceneShaderForwardClustered::enable_deferred_shader_group(bool p_inline_index) {
+	const ShaderGroup group = p_inline_index ? SHADER_GROUP_DEFERRED_INLINE_INDEX : SHADER_GROUP_DEFERRED;
+	if (!shader.is_group_enabled(group)) {
+		shader.enable_group(group);
+	}
+	if (deferred_lighting_shader) {
 		return;
 	}
-
-	shader.enable_group(SHADER_GROUP_DEFERRED);
 
 	// ShaderRD enables a group for every material version. Keep the fullscreen pass
 	// separate: it uses the default scene layout but replaces material set 3 with the G-buffer.
@@ -1136,6 +1153,22 @@ void SceneShaderForwardClustered::enable_deferred_shader_group() {
 RID SceneShaderForwardClustered::get_deferred_lighting_shader(bool p_separate_specular) {
 	ERR_FAIL_NULL_V(deferred_lighting_shader, RID());
 	return deferred_lighting_shader->version_get_shader(deferred_lighting_version, p_separate_specular ? 1 : 0);
+}
+
+RID SceneShaderForwardClustered::get_deferred_compute_pipeline(bool p_separate_specular) {
+	RID &pipeline = deferred_compute_pipelines[p_separate_specular];
+	if (pipeline.is_null()) {
+		if (!deferred_compute_shader) {
+			deferred_compute_shader = memnew(DeferredLightingShaderRD);
+			const Vector<String> variants = { "\n", "\n#define MODE_SEPARATE_SPECULAR\n" };
+			deferred_compute_shader->initialize(variants, scene_defines, Vector<RD::PipelineImmutableSampler>(), scene_dynamic_buffers);
+			deferred_compute_version = deferred_compute_shader->version_create();
+		}
+		const RID shader_rid = deferred_compute_shader->version_get_shader(deferred_compute_version, p_separate_specular ? 1 : 0);
+		ERR_FAIL_COND_V(shader_rid.is_null(), RID());
+		pipeline = RD::get_singleton()->compute_pipeline_create(shader_rid);
+	}
+	return pipeline;
 }
 
 RID SceneShaderForwardClustered::get_deferred_shadow_shader() {

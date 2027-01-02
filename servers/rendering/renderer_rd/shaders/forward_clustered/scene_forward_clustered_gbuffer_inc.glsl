@@ -1,13 +1,12 @@
-// Model zero is reserved for cleared pixels and forward-only surfaces.
-const uint GBUFFER_UNLIT = 1u;
-const uint GBUFFER_DEFAULT_LIT = 2u;
-const uint GBUFFER_LAMBERT = 3u;
+#include "deferred_surface_model_inc.glsl"
 
 #ifdef MODE_GBUFFER
 layout(location = 3) out vec4 gbuffer_albedo_ao;
 layout(location = 4) out vec2 gbuffer_normal;
 layout(location = 5) out vec4 gbuffer_surface;
+#ifndef GBUFFER_INLINE_INDEX
 layout(location = 6) out uint gbuffer_instance;
+#endif
 
 void encode_surface(vec3 albedo, float direct_visibility, vec3 normal, float roughness, float metallic, float specular, uint instance_index) {
 #ifdef MODE_UNSHADED
@@ -20,8 +19,11 @@ void encode_surface(vec3 albedo, float direct_visibility, vec3 normal, float rou
 	// The sRGB attachment converts RGB only. Visibility already includes direct AO and fog transmittance.
 	gbuffer_albedo_ao = vec4(albedo, direct_visibility);
 	gbuffer_normal = vec3_to_oct(normal) * 2.0 - 1.0;
-	gbuffer_surface = vec4(roughness, metallic, specular, float(model) / 255.0);
-	gbuffer_instance = instance_index;
+	uint packed_model = model | ((instance_index & 63u) << 2u);
+	gbuffer_surface = vec4(roughness, metallic, specular, float(packed_model) / 255.0);
+#ifndef GBUFFER_INLINE_INDEX
+	gbuffer_instance = instance_index >> 6u;
+#endif
 }
 #endif // MODE_GBUFFER
 
@@ -37,13 +39,7 @@ layout(set = 3, binding = 5) uniform texture2D directional_shadow_mask;
 
 bool deferred_use_lambert;
 
-uint decode_surface(ivec2 pixel, out vec3 albedo, out float direct_visibility, out vec3 normal, out float roughness, out float metallic, out float specular, out uint instance_index) {
-	vec4 surface = texelFetch(sampler2D(gbuffer_surface, SAMPLER_NEAREST_CLAMP), pixel, 0);
-	uint model = uint(round(surface.a * 255.0));
-	bool debug_attributes = draw_call.uv_offset > 0u && draw_call.uv_offset < 7u;
-	if (model == 0u || (!debug_attributes && model != GBUFFER_DEFAULT_LIT && model != GBUFFER_LAMBERT)) {
-		discard;
-	}
+void decode_surface(ivec2 pixel, vec4 surface, uint model, out vec3 albedo, out float direct_visibility, out vec3 normal, out float roughness, out float metallic, out float specular, out uint instance_index) {
 	deferred_use_lambert = model == GBUFFER_LAMBERT;
 	roughness = surface.r;
 	metallic = surface.g;
@@ -52,10 +48,13 @@ uint decode_surface(ivec2 pixel, out vec3 albedo, out float direct_visibility, o
 	albedo = albedo_ao.rgb;
 	direct_visibility = albedo_ao.a;
 	normal = oct_to_vec3(texelFetch(sampler2D(gbuffer_normal, SAMPLER_NEAREST_CLAMP), pixel, 0).rg);
-	instance_index = texelFetch(usampler2D(gbuffer_instance, SAMPLER_NEAREST_CLAMP), pixel, 0).r;
-	return model;
+	instance_index = uint(round(surface.a * 255.0)) >> 2u;
+	if ((draw_call.multimesh_motion_vectors_current_offset & 2u) == 0u) {
+		instance_index |= texelFetch(usampler2D(gbuffer_instance, SAMPLER_NEAREST_CLAMP), pixel, 0).r << 6u;
+	}
 }
 
+#ifndef MODE_DEFERRED_COMPUTE
 // The fullscreen draw reuses the unused UV offset for the debug view selector.
 void debug_surface(uint mode, uint model, vec3 albedo, vec3 normal, float visibility, float roughness, float metallic, uint instance_index, float linear_depth) {
 	vec3 color;
@@ -97,4 +96,5 @@ void debug_surface(uint mode, uint model, vec3 albedo, vec3 normal, float visibi
 	frag_color = vec4(color, 1.0);
 #endif
 }
+#endif // !MODE_DEFERRED_COMPUTE
 #endif // MODE_DEFERRED_LIGHTING

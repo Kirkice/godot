@@ -36,16 +36,6 @@
 namespace RendererRD::RG {
 
 namespace {
-// Subtract a rectangular subresource set without expanding a buffer into bytes
-// or a texture array into individual layers. Inputs are normalized and bounded.
-bool overlaps(const Range &a, const Range &b) {
-	if (a.bytes) {
-		return a.offset < b.offset + b.bytes && b.offset < a.offset + a.bytes;
-	}
-	return (a.aspects & b.aspects) && a.mip < b.mip + b.mips && b.mip < a.mip + a.mips &&
-			a.layer < b.layer + b.layers && b.layer < a.layer + a.layers;
-}
-
 // Split off both outside strips on one axis, keeping the intersection in r_inside.
 void clip(Range &r_inside, uint32_t Range::*p_start, uint32_t Range::*p_size, const Range &p_cut, LocalVector<Range> &r_outside) {
 	const uint32_t start = r_inside.*p_start;
@@ -213,6 +203,9 @@ class Compiler {
 				return graph.fail(pass.name + ": dependency does not exist.");
 			}
 		}
+		if (pass.effect && pass.type == PassType::COPY) {
+			return graph.fail(pass.name + ": use a transfer pass for copies.");
+		}
 		const Access *first = nullptr;
 		uint32_t colors = 0;
 		bool depth = false;
@@ -220,7 +213,20 @@ class Compiler {
 			const Access &a = pass.accesses[i];
 			const Resource &resource = desc(a.version);
 			const auto &fmt = resource.texture;
-			if (attachment(a.use)) {
+			if (pass.effect || a.scene_resource || a.imported_binding) {
+				if (a.scene_resource && !pass.scene) {
+					return invalid(p_id, a, "material reads require a scene draw list");
+				}
+				if (resource.external.is_null()) {
+					return invalid(p_id, a, "externally bound resources must be imported");
+				}
+				if (a.use == Use::DEPTH && (pass.type != PassType::RASTER || a.range.aspects != 2 || a.range.mips != 1 || a.range.layers != 1)) {
+					return invalid(p_id, a, "expected a single depth plane for a raster atlas update");
+				}
+				if (a.use == Use::COLOR && (pass.type != PassType::RASTER || a.range.aspects != 1 || a.range.mips != 1 || a.range.layers != 1)) {
+					return invalid(p_id, a, "expected a single color plane for a raster output");
+				}
+			} else if (attachment(a.use)) {
 				if (a.range.mips != 1 || a.range.layers != 1 || (a.use == Use::COLOR) != (a.range.aspects == 1)) {
 					return invalid(p_id, a, "invalid attachment view or aspect");
 				}
@@ -242,11 +248,14 @@ class Compiler {
 				} else {
 					depth = true;
 				}
+			} else if (pass.scene) {
+				return invalid(p_id, a, "scene draw lists only accept attachments and material reads");
 			} else if (pass.type != PassType::COPY && a.use != Use::INDIRECT && (a.binding.set == INVALID || a.binding.binding == INVALID)) {
 				return invalid(p_id, a, "invalid shader binding");
 			}
-			if (a.binding.set < pass.imported_sets.size() && pass.imported_sets[a.binding.set].is_valid()) {
-				return invalid(p_id, a, "shader binding conflicts with imported uniform set");
+			const bool imported = a.binding.set < pass.imported_sets.size() && pass.imported_sets[a.binding.set].is_valid();
+			if (imported != a.imported_binding) {
+				return invalid(p_id, a, imported ? "shader binding conflicts with imported uniform set" : "missing imported uniform set");
 			}
 			if ((a.use == Use::STORAGE && resource.buffer.uniform) || (a.use == Use::UNIFORM && !resource.buffer.uniform) ||
 					(a.use == Use::INDIRECT && (!resource.buffer.usage.has_flag(RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT) || a.range.offset % 4 || a.range.bytes < 12))) {
@@ -266,17 +275,13 @@ class Compiler {
 				return ERR_INVALID_DATA;
 			}
 		}
-		if (pass.scene) {
-			if (pass.pipeline.is_valid() || !pass.imported_sets.is_empty()) {
-				return graph.fail(pass.name + ": scene draw lists own their pipelines and descriptor sets.");
-			}
-			for (const Access &a : pass.accesses) {
-				if (!attachment(a.use)) {
-					return invalid(p_id, a, "only framebuffer attachments can cross a scene draw-list boundary");
-				}
-			}
+		if ((pass.scene || pass.effect) && (pass.pipeline.is_valid() || !pass.imported_sets.is_empty())) {
+			return graph.fail(pass.name + ": scenes and effects own their pipelines and descriptor sets.");
 		}
-		if (pass.type == PassType::RASTER && (!first || (!pass.scene && (colors & (colors + 1))))) {
+		if (pass.scene_color_slots && (pass.scene_color_slots > 8 || (colors >> pass.scene_color_slots))) {
+			return graph.fail(pass.name + ": invalid fixed scene color layout.");
+		}
+		if (!pass.effect && pass.type == PassType::RASTER && (!first || (!pass.scene && (colors & (colors + 1))))) {
 			return graph.fail(pass.name + ": missing or non-contiguous attachments.");
 		}
 		return pass.type == PassType::COPY ? validate_copy(p_id) : OK;

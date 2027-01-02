@@ -303,6 +303,7 @@ public:
 	};
 
 	struct CameraData {
+		RID camera;
 		// flags
 		uint32_t view_count;
 		bool is_orthogonal;

@@ -43,6 +43,29 @@
 
 layout(local_size_x = GROUP_SIZE, local_size_y = GROUP_SIZE, local_size_z = 1) in;
 
+#ifdef MODE_TAA_STORE
+layout(rgba16f, set = 0, binding = 0) uniform restrict readonly image2D source_color;
+layout(rg16f, set = 0, binding = 1) uniform restrict readonly image2D source_velocity;
+layout(rgba16f, set = 0, binding = 2) uniform restrict writeonly image2D next_history;
+layout(rg16f, set = 0, binding = 3) uniform restrict writeonly image2D next_velocity;
+#ifndef TAA_SEED
+layout(rgba16f, set = 0, binding = 4) uniform restrict writeonly image2D scene_color;
+#endif
+
+void main() {
+	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(pixel, imageSize(next_history)))) {
+		return;
+	}
+	vec4 color = imageLoad(source_color, pixel);
+	imageStore(next_history, pixel, color);
+	imageStore(next_velocity, pixel, imageLoad(source_velocity, pixel));
+#ifndef TAA_SEED
+	imageStore(scene_color, pixel, color);
+#endif
+}
+#else
+
 layout(rgba16f, set = 0, binding = 0) uniform restrict readonly image2D color_buffer;
 layout(set = 0, binding = 1) uniform sampler2D depth_buffer;
 layout(rg16f, set = 0, binding = 2) uniform restrict readonly image2D velocity_buffer;
@@ -383,3 +406,4 @@ void main() {
 	vec3 result = temporal_antialiasing(pos_group_top_left, pos_group, pos_screen, uv, history_buffer);
 	imageStore(output_buffer, ivec2(gl_GlobalInvocationID.xy), vec4(result, 1.0));
 }
+#endif

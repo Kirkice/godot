@@ -1202,6 +1202,8 @@ public:
 	RID uniform_set_create(const VectorView<Uniform> &p_uniforms, RID p_shader, uint32_t p_shader_set, bool p_linear_pool = false);
 	bool uniform_set_is_valid(RID p_uniform_set);
 	bool uniform_set_matches_shader(RID p_uniform_set, RID p_shader, uint32_t p_set);
+	// Non-owning render-thread view. Valid until the set is freed or its textures replaced.
+	const LocalVector<Uniform> *uniform_set_get_bindings(RID p_uniform_set);
 	void uniform_set_set_invalidation_callback(RID p_uniform_set, InvalidationCallback p_callback, void *p_userdata);
 
 	bool uniform_sets_have_linear_pools() const;
@@ -1715,7 +1717,9 @@ public:
 	void compute_list_end();
 
 	bool can_begin_command_list() const;
-	void draw_command_synchronize();
+	RenderingDeviceFrame &get_frame_plan() { return draw_graph.get_frame_plan(); }
+	uint32_t get_recorded_command_count() const { return draw_graph.get_command_count(); }
+	int64_t get_recording_epoch() const { return draw_graph.get_recording_epoch(); }
 
 private:
 	/*************************/

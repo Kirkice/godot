@@ -123,7 +123,48 @@ public:
 		return true;
 	}
 
-	bool test_hzb_copy_and_reuse() {
+	bool test_imported_cluster_binding() {
+		const RID program = shader("RG cluster reader", R"GLSL(#version 450
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 9, std430) readonly buffer Clusters { uint masks[]; } clusters;
+layout(set = 1, binding = 0, std430) writeonly buffer Result { uint words[]; } result;
+void main() { result.words[0] = clusters.masks[0] + 1u; }
+)GLSL");
+		ERR_FAIL_COND_V(program.is_null(), false);
+		const RID pipeline = own(rd->compute_pipeline_create(program));
+		const Vector<uint8_t> initial = { 7, 0, 0, 0 };
+		const RID masks = own(rd->storage_buffer_create(4, initial));
+		const RID other = own(rd->storage_buffer_create(4, initial));
+		const RID result = own(rd->storage_buffer_create(4));
+		const Vector<RD::Uniform> bindings = { RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, masks) };
+		const RID set = own(rd->uniform_set_create(bindings, program, 0));
+		ERR_FAIL_COND_V(set.is_null() || pipeline.is_null(), false);
+		ResourcePool pool(rd);
+		for (RID source : { other, masks }) {
+			RenderGraph graph(pool);
+			BufferHandle input = graph.import_buffer("Clusters", source, { 4 }, false);
+			graph.add_effect_pass("Build", [&](EffectPassBuilder &b) {
+				input = b.write(input);
+			}, [&]() { rd->buffer_clear(source, 0, 4); }, PassType::MIXED);
+			graph.add_compute_pass<BufferHandle>("Light", [&](ComputePassBuilder &b, BufferHandle &out) {
+				b.set_pipeline(pipeline);
+				b.import_uniform_set(0, set);
+				b.read_imported({ 0, 9 }, input);
+				out = b.write_buffer({ 1, 0 }, graph.import_buffer("Result", result, { 4 }, false));
+			}, [](ComputeContext &ctx, const BufferHandle &) { ctx.dispatch_threads(1); });
+			if (source == other) {
+				ERR_FAIL_COND_V_MSG(graph.compile() == OK || !graph.get_error().contains("does not reference Clusters"), false, graph.get_error());
+				ERR_FAIL_COND_V(rd->buffer_get_data(other) != initial, false);
+			} else if (!execute(graph)) {
+				return false;
+			}
+		}
+		const Vector<uint8_t> expected = { 1, 0, 0, 0 };
+		ERR_FAIL_COND_V_MSG(rd->buffer_get_data(result) != expected, false, "Lighting did not see the cleared cluster buffer.");
+		return true;
+	}
+
+	bool test_hzb_copy_and_reuse(bool p_reuse) {
 		const RID seed = shader("RG seed", R"GLSL(#version 450
 layout(local_size_x = 8, local_size_y = 4) in;
 layout(set = 0, binding = 0, r32f) uniform writeonly image2D dst;
@@ -169,6 +210,7 @@ void main() {
 		RD::TextureFormat output_format = format;
 		output_format.usage_bits = RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
 		ResourcePool pool(rd);
+		pool.set_reuse(p_reuse);
 		RenderGraph graph(pool);
 		RID outputs[2];
 		for (int i = 0; i < 2; ++i) {
@@ -192,7 +234,7 @@ void main() {
 		if (!execute(graph)) {
 			return false;
 		}
-		ERR_FAIL_COND_V_MSG(pool.get_size() != 1, false, "Non-overlapping HZB pyramids should share one transient texture.");
+		ERR_FAIL_COND_V_MSG(pool.get_size() != (p_reuse ? 1u : 2u), false, "Non-overlapping HZB pyramids should share a texture only when reuse is enabled.");
 		for (int i = 0; i < 2; ++i) {
 			const Vector<uint8_t> bytes = rd->texture_get_data(outputs[i], 0);
 			uint32_t offset = 0;
@@ -306,9 +348,9 @@ void main() {
 inline bool run(RD *p_rd) {
 	ERR_FAIL_NULL_V(p_rd, false);
 	Fixture fixture(p_rd);
-	const bool hzb_ok = fixture.test_hzb_copy_and_reuse();
+	const bool hzb_ok = fixture.test_hzb_copy_and_reuse(true) && fixture.test_hzb_copy_and_reuse(false);
 	const bool raster_ok = fixture.test_read_only_depth_and_blend();
-	const bool buffers_ok = fixture.test_buffer_versions();
+	const bool buffers_ok = fixture.test_buffer_versions() && fixture.test_imported_cluster_binding();
 	const bool sparse_ok = fixture.test_sparse_attachment_clear();
 	return hzb_ok && raster_ok && buffers_ok && sparse_ok;
 }

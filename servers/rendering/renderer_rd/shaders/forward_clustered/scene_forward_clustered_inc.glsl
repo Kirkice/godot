@@ -406,6 +406,22 @@ layout(set = 1, binding = 9, std430) buffer restrict readonly ClusterBuffer {
 }
 cluster_buffer;
 
+void cluster_get_item_range(uint p_offset, out uint item_min, out uint item_max, out uint item_from, out uint item_to) {
+	uint item_min_max = cluster_buffer.data[p_offset];
+	item_min = item_min_max & 0xFFFFu;
+	item_max = item_min_max >> 16;
+	item_from = item_min >> 5;
+	item_to = (item_max + 31u) >> 5;
+}
+
+uint cluster_get_range_clip_mask(uint i, uint z_min, uint z_max) {
+	// Subgroup bounds can include words completely outside this lane's interval.
+	int start = int(i) * 32;
+	int first = clamp(int(z_min) - start, 0, 32);
+	int end = clamp(int(z_max) - start, 0, 32);
+	return end > first ? bitfieldInsert(0u, 0xFFFFFFFFu, first, end - first) : 0u;
+}
+
 layout(set = 1, binding = 10) uniform sampler decal_sampler;
 
 layout(set = 1, binding = 11) uniform sampler light_projector_sampler;

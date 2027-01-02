@@ -424,6 +424,8 @@ public:
 	void debug(ElementType p_element);
 
 	RID get_cluster_buffer() const;
+	uint32_t get_cluster_buffer_size() const { return cluster_buffer_size; }
+	bool has_elements() const { return render_element_count != 0; }
 	uint32_t get_cluster_size() const;
 	uint32_t get_max_cluster_elements() const;
 

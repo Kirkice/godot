@@ -71,6 +71,11 @@ public:
 	uint32_t cluster_max_elements = 0;
 
 	uint32_t directional_light_count = 0;
+	uint32_t shadow_light_index = UINT32_MAX;
+	uint32_t directional_shadow_count = 0;
+	bool uses_positional_shadows = false;
+	RID shadow_light_instance;
+	Vector3 shadow_light_direction;
 	bool directional_light_soft_shadows = false;
 
 	bool lightmap_bicubic_filter = false;

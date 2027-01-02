@@ -3220,8 +3220,25 @@
 			Selects the opaque shading path when [member rendering/renderer/rendering_method] is [code]forward_plus[/code]. [b]Forward+[/b] shades geometry directly. [b]Deferred[/b] stores material properties in a G-buffer and evaluates clustered direct lighting in screen space. This requires additional render targets and a depth prepass.
 			Transparent, lightmapped and unsupported materials still use forward shading. Views using 3D MSAA, multiview, variable rate shading or reflection probe capture use Forward+.
 		</member>
+		<member name="rendering/renderer/deferred_compute" type="bool" setter="" getter="" default="false">
+			Uses a tiled compute shader for direct lighting in [b]Deferred[/b] mode. Skips empty regions before fetching material data. Requires writable RGBA16F render buffers. Debug views and unsupported buffers use raster lighting. Performance depends on the GPU and the scene.
+		</member>
 		<member name="rendering/renderer/deferred_debug" type="int" setter="" getter="" default="0">
 			Replaces the shaded color of deferred surfaces with the selected G-buffer or lighting visualization. [b]Directional Shadow Mask[/b] shows visibility for the first shadow-casting directional light, from black (occluded) to white (visible or no shadow-casting directional light). Other surfaces use their normal shading. Only applies when [member rendering/renderer/clustered_path] is [b]Deferred[/b].
+			[b]Raw Shadow Mask[/b] shows the current samples before reconstruction. [b]Previous Shadow Mask[/b] shows the previous frame in its original screen coordinates, or white if there is no valid temporal history.
+		</member>
+		<member name="rendering/renderer/deferred_shadow_half_size" type="bool" setter="" getter="" default="false">
+			Resolves the first shadow-casting directional light at half width and height in [b]Deferred[/b] mode. Depth and normals guide reconstruction at full size. Thin shadows may lose detail. To enable variable penumbra soft shadows, increase [member Light3D.light_angular_distance] and [member Light3D.shadow_blur].
+		</member>
+		<member name="rendering/renderer/deferred_shadow_temporal" type="bool" setter="" getter="" default="false">
+			Accumulates directional shadow visibility over frames in perspective [b]Deferred[/b] views. This reduces soft shadow noise at the cost of additional memory and possible trailing on moving objects. Can be used independently of [member rendering/renderer/deferred_shadow_half_size].
+		</member>
+		<member name="rendering/renderer/render_graph_debug" type="bool" setter="" getter="" default="false">
+			Prints the first compiled deferred graph for each viewport, including passes, dependencies, texture lifetimes and allocations. Preview reads can extend lifetimes. Use [code]--gpu-profile[/code] to inspect GPU timings.
+			To inspect a running debug game's deferred passes, open the [b]Render Graph[/b] bottom panel and click [b]Capture Frame[/b]. This works without enabling console output. [b]Live[/b] refreshes while the panel is visible. Clicking the eye next to a texture requests a new frame and pauses live capture. Only passes recorded through RenderGraph are shown.
+		</member>
+		<member name="rendering/renderer/render_graph_reuse" type="bool" setter="" getter="" default="true">
+			Allows compatible transient render graph resources to share allocations across disjoint lifetimes. Disable for comparison when diagnosing rendering artifacts. Does not disable temporal history.
 		</member>
 		<member name="rendering/renderer/rendering_method" type="String" setter="" getter="" default="&quot;forward_plus&quot;">
 			Sets the renderer that will be used by the project. Options are:

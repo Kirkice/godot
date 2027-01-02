@@ -30,6 +30,7 @@
 
 #include "framebuffer_cache_rd.h"
 #include "render_graph.h"
+#include "render_graph_capture.h"
 #include "render_graph_pool.h"
 #include "uniform_set_cache_rd.h"
 
@@ -181,6 +182,9 @@ Error RenderGraph::validate_rd() {
 			}
 		}
 		if (pass.scene) {
+			if (pass.scene_color_slots > rd->limit_get(RD::LIMIT_MAX_FRAMEBUFFER_COLOR_ATTACHMENTS)) {
+				return fail(pass.name + ": scene color layout exceeds device limit.");
+			}
 			for (const Access &a : pass.accesses) {
 				if (a.use == Use::COLOR && a.binding.binding >= rd->limit_get(RD::LIMIT_MAX_FRAMEBUFFER_COLOR_ATTACHMENTS)) {
 					return fail(pass.name + ": scene attachment exceeds device limit.");
@@ -188,7 +192,7 @@ Error RenderGraph::validate_rd() {
 			}
 			continue;
 		}
-		if (pass.type == PassType::COPY) {
+		if (pass.type == PassType::COPY || pass.effect) {
 			continue;
 		}
 		const RD::PipelineInfo info = pipeline_info(rd, pass);
@@ -253,6 +257,20 @@ Error RenderGraph::validate_rd() {
 			if (!expected || !binding_matches(a, desc, *expected) || (a.sampler.is_valid() && !rd->sampler_is_valid(a.sampler))) {
 				return fail(vformat("%s: incompatible set %d binding %d for %s v%d (type, access, range, sampler or array length).", pass.name, a.binding.set, a.binding.binding, desc.name, a.version));
 			}
+			if (a.imported_binding) {
+				const LocalVector<RD::Uniform> *uniforms = rd->uniform_set_get_bindings(pass.imported_sets[a.binding.set]);
+				bool matched = false;
+				for (const RD::Uniform &u : *uniforms) {
+					if (u.binding == a.binding.binding) {
+						matched = u.get_id_count() == 1 && u.get_id(0) == desc.external;
+						break;
+					}
+				}
+				if (!matched) {
+					return fail(vformat("%s: imported set %d binding %d does not reference %s.", pass.name, a.binding.set, a.binding.binding, desc.name));
+				}
+				continue; // The entire imported set was already counted.
+			}
 			bindings++;
 		}
 		if (info.attachments && (!attachments || attachments != uint32_t(info.attachments->size()))) {
@@ -276,6 +294,9 @@ Error RenderGraph::execute() {
 	}
 	executed = true;
 	if (order.is_empty()) {
+		if (debug_dump) {
+			dump_plan({});
+		}
 		return OK;
 	}
 	if (!rd->can_begin_command_list() || rd != RD::get_singleton()) {
@@ -300,7 +321,7 @@ Error RenderGraph::execute() {
 	Vector<RID> attachments;
 	for (uint32_t i = 0; i < order.size(); i++) {
 		const Pass &pass = passes[order[i]];
-		if (pass.type == PassType::COPY) {
+		if (pass.type == PassType::COPY || pass.effect) {
 			continue;
 		}
 		const RD::PipelineInfo info = pass.scene ? RD::PipelineInfo() : pipeline_info(rd, pass);
@@ -318,7 +339,7 @@ Error RenderGraph::execute() {
 			}
 			const Access *outputs[9] = {};
 			const Access *depth = nullptr;
-			uint32_t color_slots = 0;
+			uint32_t color_slots = pass.scene_color_slots;
 			for (const Access &a : pass.accesses) {
 				if (a.use == Use::COLOR) {
 					outputs[a.binding.binding] = &a;
@@ -364,6 +385,15 @@ Error RenderGraph::execute() {
 						plan.flags.set_flag(RD::DRAW_IGNORE_STENCIL);
 					}
 				}
+			}
+			// Scene depth prepasses use the clustered renderer's depth-first framebuffer
+			// format. Preserve the color locations and reuse its cached pipelines.
+			if (pass.scene && !pass.scene_color_slots && depth && depth->mode != Mode::READ && color_slots) {
+				const RID depth_view = attachments[color_slots];
+				for (uint32_t j = color_slots; j > 0; --j) {
+					attachments.write[j] = attachments[j - 1];
+				}
+				attachments.write[0] = depth_view;
 			}
 			plan.framebuffer = cache->get_cache_multipass(attachments, {});
 			if (plan.framebuffer.is_null()) {
@@ -424,24 +454,33 @@ Error RenderGraph::execute() {
 		}
 	}
 
+	RenderingDeviceFrame &frame = rd->get_frame_plan();
+	LocalVector<uint32_t> frame_ids;
+	frame_ids.resize(passes.size());
+	const int64_t epoch = rd->get_recording_epoch();
 	const bool labels = rd->get_context_driver()->is_debug_utils_enabled();
 	for (uint32_t i = 0; i < order.size(); i++) {
 		const Pass &pass = passes[order[i]];
 		const PreparedPass &plan = prepared[i];
+		if (debug_profile) {
+			rd->capture_timestamp(vformat("RG %s #%d", pass.name, order[i]));
+		}
 		if (labels) {
 			rd->draw_command_begin_label(pass.name.utf8().span());
 		}
-		if (pass.explicit_order || pass.is_opaque()) {
-			// Explicit edges and opaque boundaries can encode order not visible to RD trackers.
-			rd->draw_command_synchronize();
-		}
+		const uint32_t first_command = rd->get_recorded_command_count();
 		for (const Transfer &copy : pass.transfers) {
 			if (record_transfer(rd, copy, slots[copy.src].desc, physical) != OK) {
 				fail(vformat("%s: transfer from %s to %s failed.", pass.name, slots[copy.src].desc.name, slots[copy.dst].desc.name));
 				break;
 			}
 		}
-		if (diagnostic.is_empty() && pass.type == PassType::COMPUTE) {
+		if (diagnostic.is_empty() && pass.effect) {
+			pass.effect();
+			if (!rd->can_begin_command_list()) {
+				fail(pass.name + ": effect left a command list open.");
+			}
+		} else if (diagnostic.is_empty() && pass.type == PassType::COMPUTE) {
 			ComputeContext ctx;
 			ctx.rd = rd;
 			ctx.graph = this;
@@ -489,16 +528,57 @@ Error RenderGraph::execute() {
 				rd->draw_list_end();
 			}
 		}
-		if (pass.is_opaque()) {
-			rd->draw_command_synchronize();
-		}
 		if (labels) {
 			rd->draw_command_end_label();
 		}
+		if (rd->get_recording_epoch() != epoch) {
+			return fail(pass.name + ": synchronous device submission inside a render pass.");
+		}
+		frame_ids[order[i]] = frame.add_pass(identity, order[i], first_command, rd->get_recorded_command_count(), pass.is_opaque());
+		if (debug_dump) {
+			frame.name_pass(pass.name);
+		}
+		for (PassID pred : pass.after) {
+			frame.depends_on(frame_ids[pred]);
+		}
+		for (const Access &a : pass.accesses) {
+			frame.access(physical[versions[a.version].slot], a.range, a.mode != Mode::READ);
+		}
+		// A preservation copy can read a prior physical allocation which
+		// is not itself bound by the consuming shader.
+		if (pass.type != PassType::COPY) {
+			for (const Transfer &copy : pass.transfers) {
+				frame.access(physical[copy.src], copy.from, false);
+				frame.access(physical[copy.dst], copy.to, true);
+			}
+		}
 		if (!diagnostic.is_empty()) {
-			return ERR_INVALID_DATA;
+			break;
 		}
 	}
+	if (debug_profile) {
+		// The profiler attributes time up to the next timestamp to the preceding pass.
+#ifdef DEBUG_ENABLED
+		if (capture_target.is_valid()) {
+			rd->capture_timestamp(vformat("RG End @%d", identity));
+		} else
+#endif
+		{
+			rd->capture_timestamp("RG End");
+		}
+	}
+	if (!diagnostic.is_empty()) {
+		return ERR_INVALID_DATA;
+	}
+	if (debug_dump) {
+		dump_plan(physical);
+	}
+#ifdef DEBUG_ENABLED
+	if (capture_target.is_valid()) {
+		frame.set_observer(&GraphCapture::compiled);
+		capture_snapshot(physical);
+	}
+#endif
 	return OK;
 }
 

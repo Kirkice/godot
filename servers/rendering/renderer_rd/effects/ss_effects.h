@@ -95,7 +95,15 @@ public:
 
 	/* SS Downsampler */
 
-	void downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, const Projection &p_projection);
+	struct DepthDownsample {
+		int mode;
+		uint32_t first_mip;
+		uint32_t mip_count;
+		uint32_t ssao_mips;
+		uint32_t ssil_mips;
+	};
+	DepthDownsample prepare_depth_downsample(const Ref<RenderSceneBuffersRD> &p_render_buffers);
+	void downsample_depth(const Ref<RenderSceneBuffersRD> &p_render_buffers, uint32_t p_view, const Projection &p_projection, const DepthDownsample &p_plan);
 
 	/* SSIL */
 	void ssil_set_quality(RSE::EnvironmentSSILQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to);
@@ -158,6 +166,22 @@ public:
 	void screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffers, SSRRenderBuffers &p_ssr_buffers, const RID *p_normal_roughness_slices, int p_max_steps, float p_fade_in, float p_fade_out, float p_tolerance, const Projection *p_projections, const Projection *p_reprojections, const Vector3 *p_eye_offsets, RendererRD::CopyEffects &p_copy_effects);
 
 	/* subsurface scattering */
+	struct SubSurfaceScatteringPushConstant {
+		int32_t screen_size[2];
+		float camera_z_far;
+		float camera_z_near;
+
+		uint32_t vertical;
+		uint32_t orthogonal;
+		float unit_size;
+		float scale;
+
+		float depth_scale;
+		uint32_t pad[3];
+	};
+
+	SubSurfaceScatteringPushConstant sss_parameters(const Projection &p_camera, const Size2i &p_size) const;
+	RID sss_pipeline() { return sss.pipelines[sss_quality - 1].get_rid(); }
 	void sss_set_quality(RSE::SubSurfaceScatteringQuality p_quality);
 	RSE::SubSurfaceScatteringQuality sss_get_quality() const;
 	void sss_set_scale(float p_scale, float p_depth_scale);
@@ -552,22 +576,7 @@ private:
 		SUBSURFACE_SCATTERING_MODE_MAX
 	};
 
-	struct SubSurfaceScatteringPushConstant {
-		int32_t screen_size[2];
-		float camera_z_far;
-		float camera_z_near;
-
-		uint32_t vertical;
-		uint32_t orthogonal;
-		float unit_size;
-		float scale;
-
-		float depth_scale;
-		uint32_t pad[3];
-	};
-
 	struct SubSurfaceScattering {
-		SubSurfaceScatteringPushConstant push_constant;
 		SubsurfaceScatteringShaderRD shader;
 		RID shader_version;
 		PipelineDeferredRD pipelines[SUBSURFACE_SCATTERING_MODE_MAX];

@@ -1799,6 +1799,7 @@ void RenderingDeviceGraph::finalize() {
 }
 
 void RenderingDeviceGraph::begin() {
+	frame_plan.clear();
 	command_data.clear();
 	command_data_offsets.clear();
 	command_normalization_barriers.clear();
@@ -2645,6 +2646,18 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 	if (command_count == 0) {
 		// No commands have been logged, do nothing.
 		return;
+	}
+
+	// Link every renderer segment before the device's single topological sort.
+	// Native uploads, callbacks, copies and presentation remain in that same DAG.
+	if (!frame_plan.get_passes().is_empty()) {
+		frame_plan.compile(command_count);
+		if (p_reorder_commands) {
+			frame_plan.emit_commands(command_count, [&](uint32_t p_from, uint32_t p_to) {
+				DEV_ASSERT(p_from < p_to && p_to < command_count);
+				_add_adjacent_command(p_from, p_to, reinterpret_cast<RecordedCommand *>(&command_data[command_data_offsets[p_to]]));
+			});
+		}
 	}
 
 	thread_local LocalVector<RecordedCommandSort> commands_sorted;

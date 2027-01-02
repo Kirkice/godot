@@ -733,6 +733,10 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 	Transform3D inverse_transform = p_camera_transform.affine_inverse();
 
 	r_directional_light_count = 0;
+	p_render_data->shadow_light_index = UINT32_MAX;
+	p_render_data->directional_shadow_count = 0;
+	p_render_data->uses_positional_shadows = false;
+	p_render_data->shadow_light_instance = RID();
 	r_positional_light_count = 0;
 
 	omni_light_count = 0;
@@ -819,6 +823,13 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 				light_data.bake_mode = light->bake_mode;
 
 				if (light_data.shadow_opacity > 0.001) {
+					p_render_data->directional_shadow_count++;
+					// Keep the stable instance identity alongside this frame's packed UBO index.
+					if (p_render_data->shadow_light_instance.is_null()) {
+						p_render_data->shadow_light_index = r_directional_light_count;
+						p_render_data->shadow_light_instance = p_lights[i];
+						p_render_data->shadow_light_direction = light_transform.basis.get_column(2).normalized();
+					}
 					RSE::LightDirectionalShadowMode smode = light->directional_shadow_mode;
 
 					light_data.soft_shadow_scale = light->param[RSE::LIGHT_PARAM_SHADOW_BLUR];
@@ -1177,6 +1188,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 			// fill in the shadow information
 
 			light_data.shadow_opacity = light->param[RSE::LIGHT_PARAM_SHADOW_OPACITY] * shadow_opacity_fade;
+			p_render_data->uses_positional_shadows |= light_data.shadow_opacity > 0.001f;
 
 			float shadow_texel_size = light_instance_get_shadow_texel_size(light_instance->self, p_shadow_atlas);
 			light_data.shadow_normal_bias = light->param[RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS] * shadow_texel_size * 10.0;

@@ -61,6 +61,95 @@ static void check_invalid(RenderGraph &p_graph, const String &p_pass, const Stri
 	CHECK(p_graph.get_error().contains(p_resource));
 }
 
+TEST_CASE("[RenderGraph] Frame compiler links physical hazards across independently recorded views") {
+	RenderingDeviceFrame frame;
+	const RID shared = RID::from_uint64(1);
+	const RID other = RID::from_uint64(2);
+	const Range mip0 = { 0, 1, 0, 1, 0, 0, 1 };
+	const Range mip1 = { 1, 1, 0, 1, 0, 0, 1 };
+	const Range both = { 0, 2, 0, 1, 0, 0, 1 };
+	frame.add_pass(1, 0, 0, 1, false);
+	frame.access(shared, mip0, true);
+	frame.add_pass(2, 0, 2, 3, false);
+	frame.access(shared, mip1, true);
+	frame.add_pass(3, 0, 4, 5, false);
+	frame.access(shared, both, false);
+	frame.add_pass(3, 1, 5, 6, false);
+	frame.access(other, both, true);
+	frame.add_pass(4, 0, 6, 7, false);
+	frame.access(shared, mip0, true);
+	frame.compile(7);
+	uint32_t predecessors[7] = {};
+	frame.emit_commands(7, [&](uint32_t p_from, uint32_t p_to) {
+		REQUIRE_LT(p_from, p_to);
+		REQUIRE_LT(p_to, 7u);
+		predecessors[p_to] |= 1u << p_from;
+	});
+	CHECK_EQ(predecessors[2], 0u);
+	CHECK_EQ(predecessors[4], (1u << 0) | (1u << 2));
+	CHECK_EQ(predecessors[5], 0u);
+	CHECK_EQ(predecessors[6], (1u << 0) | (1u << 4));
+	REQUIRE(frame.get_lifetime(shared));
+	CHECK_EQ(frame.get_lifetime(shared)->first, 0u);
+	CHECK_EQ(frame.get_lifetime(shared)->last, 4u);
+	frame.clear();
+	frame.add_pass(5, 0, 0, 1, false);
+	frame.access(shared, mip0, false);
+	frame.compile(1);
+	CHECK(frame.get_edges().is_empty());
+	CHECK_FALSE(frame.get_lifetime(other));
+}
+
+TEST_CASE("[RenderGraph] Opaque frame boundaries include native device commands outside renderer passes") {
+	RenderingDeviceFrame frame;
+	frame.add_pass(1, 0, 1, 2, false);
+	frame.add_pass(2, 0, 3, 6, true);
+	frame.add_pass(3, 0, 7, 8, false);
+	frame.compile(9);
+	uint32_t incoming[9] = {};
+	frame.emit_commands(9, [&](uint32_t p_from, uint32_t p_to) {
+		REQUIRE_LT(p_from, p_to);
+		REQUIRE_LT(p_to, 9u);
+		incoming[p_to] |= 1u << p_from;
+	});
+	for (uint32_t to = 0; to < 9; ++to) {
+		for (uint32_t from = 0; from < to; ++from) {
+			if (incoming[to] & (1u << from)) {
+				incoming[to] |= incoming[from];
+			}
+		}
+	}
+	for (uint32_t i = 3; i < 6; ++i) {
+		CHECK_EQ(incoming[i] & 7u, 7u);
+	}
+	for (uint32_t i = 6; i < 9; ++i) {
+		CHECK_EQ(incoming[i] & 63u, 63u);
+	}
+}
+
+TEST_CASE("[RenderGraph] Frame compiler respects byte intervals and explicit multi-command dependencies") {
+	RenderingDeviceFrame frame;
+	const RID buffer = RID::from_uint64(1);
+	const uint32_t producer = frame.add_pass(1, 0, 0, 2, false);
+	frame.access(buffer, { 0, 0, 0, 0, 0, 64 }, true);
+	frame.add_pass(2, 0, 2, 3, false);
+	frame.access(buffer, { 0, 0, 0, 0, 64, 32 }, false);
+	frame.add_pass(2, 1, 3, 4, false);
+	frame.access(buffer, { 0, 0, 0, 0, 48, 32 }, false);
+	frame.add_pass(3, 0, 4, 6, false);
+	frame.depends_on(producer);
+	frame.compile(6);
+	uint32_t mask[6] = {};
+	frame.emit_commands(6, [&](uint32_t p_from, uint32_t p_to) {
+		REQUIRE_LT(p_to, 6u);
+		mask[p_to] |= 1u << p_from;
+	});
+	CHECK_EQ(mask[2], 0u);
+	CHECK_EQ(mask[3], 3u);
+	CHECK_EQ(mask[4], 3u);
+	CHECK_EQ(mask[5], 3u);
+}
+
 TEST_CASE("[RenderGraph] Complete overwrites cull the entire obsolete producer chain") {
 	RenderGraph graph;
 	TextureHandle input = graph.create_texture("Input", color_format());
@@ -296,6 +385,29 @@ TEST_CASE("[RenderGraph] Scene draw lists preserve sparse attachments and fence 
 	}
 }
 
+TEST_CASE("[RenderGraph] Fixed scene color slots reject out-of-layout writes") {
+	RenderGraph graph;
+	const TextureHandle color = graph.create_texture("Color", color_format());
+	auto draw = [&](uint32_t p_location, uint32_t p_slots) {
+		graph.add_scene_pass<TextureHandle>("Transparent", [&](RasterPassBuilder &b, TextureHandle &out) {
+			out = b.write_color(p_location, color, LoadOp::CLEAR);
+		}, [](SceneDrawList &) { FAIL("Compile recorded a draw"); }, p_slots);
+		return graph.compile();
+	};
+	SUBCASE("A transparent draw can leave specular and velocity unused") {
+		REQUIRE_EQ(draw(0, 3), OK);
+		CHECK_EQ(graph.get_slots().size(), 1u);
+	}
+	SUBCASE("An undeclared fourth output cannot silently change the pipeline layout") {
+		CHECK_EQ(draw(3, 3), ERR_INVALID_DATA);
+		CHECK(graph.get_error().contains("fixed scene color layout"));
+	}
+	SUBCASE("Padding cannot exceed the attachment array") {
+		CHECK_EQ(draw(0, 9), ERR_INVALID_DATA);
+		CHECK(graph.get_error().contains("fixed scene color layout"));
+	}
+}
+
 TEST_CASE("[RenderGraph] Scene draw lists reject a second owner of their bindings") {
 	RenderGraph graph;
 	const TextureHandle color = graph.create_texture("Color", color_format());
@@ -304,6 +416,133 @@ TEST_CASE("[RenderGraph] Scene draw lists reject a second owner of their binding
 		b.set_pipeline(RID::from_uint64(42)); }, [](SceneDrawList &) { FAIL("Invalid scene recorded"); });
 	CHECK_EQ(graph.compile(), ERR_INVALID_DATA);
 	CHECK(graph.get_error().contains("Geometry"));
+}
+
+TEST_CASE("[RenderGraph] Effects fence live work without executing callbacks during compilation") {
+	RenderGraph graph;
+	const PassID first = compute(graph, "Upload", [](ComputePassBuilder &b) { b.side_effect(); });
+	compute(graph, "Unused", [](ComputePassBuilder &) {});
+	const PassID effect = graph.add_effect_pass("Filter", [](EffectPassBuilder &) {}, []() { FAIL("Compile recorded effect commands"); });
+	const PassID last = compute(graph, "Present", [](ComputePassBuilder &b) { b.side_effect(); });
+	SUBCASE("Opaque effects survive culling without retaining unrelated dead passes") {
+		REQUIRE_EQ(graph.compile(), OK);
+		REQUIRE_EQ(graph.get_order().size(), 3u);
+		CHECK_EQ(graph.get_order()[0], first);
+		CHECK_EQ(graph.get_order()[1], effect);
+		CHECK_EQ(graph.get_order()[2], last);
+	}
+	SUBCASE("A dependency cannot move work across the effect") {
+		graph.depends_on(first, last);
+		CHECK_EQ(graph.compile(), ERR_INVALID_DATA);
+		CHECK(graph.get_error().contains("Upload"));
+	}
+}
+
+TEST_CASE("[RenderGraph] Externally bound textures must be imported") {
+	RenderGraph graph;
+	TextureHandle surface = graph.create_texture("Surface", color_format());
+	compute(graph, "Initialize", [&](ComputePassBuilder &b) {
+		surface = b.write_storage_texture({ 0, 0 }, surface);
+	});
+	SUBCASE("Effect input") {
+		graph.add_effect_pass("Filter", [&](EffectPassBuilder &b) { b.read(surface); }, []() { FAIL("Invalid effect recorded"); });
+		check_invalid(graph, "Filter", "Surface");
+	}
+	SUBCASE("Effect output") {
+		graph.add_effect_pass("Filter", [&](EffectPassBuilder &b) { surface = b.write(surface); }, []() { FAIL("Invalid effect recorded"); });
+		check_invalid(graph, "Filter", "Surface");
+	}
+	SUBCASE("An external presentation framebuffer cannot use a transient color target") {
+		graph.add_effect_pass("Present", [&](EffectPassBuilder &b) { b.write_color(surface); }, []() { FAIL("Invalid presentation recorded"); }, PassType::RASTER);
+		check_invalid(graph, "Present", "Surface");
+	}
+	SUBCASE("Scene material input") {
+		const TextureHandle color = graph.create_texture("Color", color_format());
+		graph.add_scene_pass<TextureHandle>("Geometry", [&](RasterPassBuilder &b, TextureHandle &out) {
+			b.read_scene_texture(surface);
+			out = b.write_color(0, color, LoadOp::CLEAR); }, [](SceneDrawList &) { FAIL("Invalid scene recorded"); });
+		check_invalid(graph, "Geometry", "Surface");
+	}
+}
+
+TEST_CASE("[RenderGraph] Probe image recorders cannot read or update transient storage") {
+	RenderGraph graph;
+	RD::TextureFormat format = color_format();
+	format.texture_type = RD::TEXTURE_TYPE_2D_ARRAY;
+	format.array_layers = 4;
+	format.format = RD::DATA_FORMAT_R16G16B16A16_SINT;
+	TextureHandle history = graph.create_texture("History", format);
+	compute(graph, "Initialize", [&](ComputePassBuilder &b) {
+		history = b.write_storage_texture({ 0, 0 }, history);
+	});
+	SUBCASE("Read an initialized layer") {
+		graph.add_effect_pass("Store", [&](EffectPassBuilder &b) {
+			b.read_image(history.layer(2));
+		}, []() { FAIL("Recorded invalid image read"); });
+		check_invalid(graph, "Store", "History");
+		CHECK(graph.get_error().contains("must be imported"));
+	}
+	SUBCASE("Accumulate into a history layer") {
+		graph.add_effect_pass("Update", [&](EffectPassBuilder &b) {
+			b.update_image(history.layer(2));
+		}, []() { FAIL("Recorded invalid image update"); });
+		check_invalid(graph, "Update", "History");
+		CHECK(graph.get_error().contains("must be imported"));
+	}
+}
+
+TEST_CASE("[RenderGraph] External cluster and atlas updates cannot bypass graph allocation") {
+	RenderGraph graph;
+	SUBCASE("A mixed recorder cannot write a graph-local buffer") {
+		const BufferHandle clusters = graph.create_buffer("Clusters", { 64 });
+		graph.add_effect_pass("Build", [&](EffectPassBuilder &b) {
+			b.write(clusters);
+		}, []() { FAIL("Recorded invalid cluster build"); }, PassType::MIXED);
+		check_invalid(graph, "Build", "Clusters");
+	}
+	SUBCASE("A raster recorder must preserve a real imported atlas") {
+		RD::TextureFormat format = color_format();
+		format.format = RD::DATA_FORMAT_D32_SFLOAT;
+		const TextureHandle atlas = graph.create_texture("Atlas", format);
+		graph.add_effect_pass("Shadow", [&](EffectPassBuilder &b) {
+			b.update_depth(atlas);
+		}, []() { FAIL("Recorded invalid atlas update"); }, PassType::RASTER);
+		check_invalid(graph, "Shadow", "Atlas");
+	}
+}
+
+TEST_CASE("[RenderGraph] External texture declarations do not relax shader binding validation") {
+	RenderGraph graph;
+	TextureHandle input = graph.create_texture("Input", color_format());
+	compute(graph, "Initialize", [&](ComputePassBuilder &b) {
+		input = b.write_storage_texture({ 0, 0 }, input);
+	});
+	const TextureHandle color = graph.create_texture("Color", color_format());
+	SUBCASE("Compute samples still need a binding") {
+		compute(graph, "Shade", [&](ComputePassBuilder &b) {
+			b.sampled_texture({ INVALID, INVALID }, input);
+		});
+		check_invalid(graph, "Shade", "Input");
+	}
+	SUBCASE("Compute storage writes still need a binding") {
+		compute(graph, "Shade", [&](ComputePassBuilder &b) {
+			b.write_storage_texture({ INVALID, INVALID }, input);
+		});
+		check_invalid(graph, "Shade", "Input");
+	}
+	SUBCASE("Ordinary raster passes cannot declare scene material reads") {
+		graph.add_raster_pass<TextureHandle>("Shade", [&](RasterPassBuilder &b, TextureHandle &out) {
+			b.read_scene_texture(input);
+			out = b.write_color(0, color, LoadOp::CLEAR); }, [](RasterContext &, TextureHandle) { FAIL("Invalid raster pass recorded"); });
+		check_invalid(graph, "Shade", "Input");
+		CHECK(graph.get_error().contains("scene draw list"));
+	}
+	SUBCASE("Scenes cannot use ordinary shader bindings") {
+		graph.add_scene_pass<TextureHandle>("Shade", [&](RasterPassBuilder &b, TextureHandle &out) {
+			b.sampled_texture({ 0, 0 }, input);
+			out = b.write_color(0, color, LoadOp::CLEAR); }, [](SceneDrawList &) { FAIL("Invalid scene recorded"); });
+		check_invalid(graph, "Shade", "Input");
+	}
 }
 
 } // namespace TestRenderGraph

@@ -250,16 +250,16 @@ auto ao = graph.add_compute_pass<AOData>(
 | --- | --- | --- |
 | G0 · AlbedoAO | RGBA8_SRGB | RGB 为线性 Base Color 经附件编码后的值，A 为线性材质 AO；采样时仅 RGB 解码 |
 | G1 · Normal | RG16_SNORM | 视图空间着色法线，八面体编码；读取后解码并归一化 |
-| G2 · Surface | RGBA8_UNORM | Roughness、Metallic、Specular、Shading Model ID；ID 按 `round(a * 255)` 还原 |
-| G3 · Instance | R32_UINT | 本视图实例表索引，用于恢复 Light Mask、接收阴影标志及实例参数；按整数读取 |
+| G2 · Surface | RGBA8_UNORM | Roughness、Metallic、Specular；A 按 `round(a * 255)` 还原，低 2 位为 Shading Model ID，高 6 位为实例索引低位 |
+| G3 · Instance（按需） | R8_UINT、R16_UINT 或 R32_UINT | 实例索引高位；索引小于 64 时省略。按整个绘制区间选取设备支持的最窄格式，用于恢复 Light Mask、接收阴影标志及实例参数 |
 | SceneColor | RGBA16F | 初始值为自发光和只能在几何阶段求值的烘焙贡献；后续累加光照 |
 | Depth | D32F 或现有可采样深度格式 | 复用视图深度，按当前投影重建位置 |
 | Velocity（按需） | RG16F | 使用现有运动矢量方向、单位及抖动约定 |
 | Custom（按需） | RGBA8_UNORM | 由扩展 Shading Model 解释，例如 Clear Coat 权重和粗糙度 |
 
-基础布局为 5 个颜色附件加深度；Velocity 和 Custom 各增加一个颜色附件。按 D32F 计算，基础布局为 28 B/像素，两个可选附件同时存在时为 36 B/像素，不含阴影、后处理与历史资源。附件数超限时先考虑独立的速度 Pass；仍不满足则按视图回退。
+G0–G2 共 12 B/像素，加上 SceneColor 和 D32F 深度，基础布局为 24 B/像素。若索引从零开始，最多 64 个元素时不需要 G3；最多 16,384 个时用 R8，最多 4,194,304 个时用 R16，更大时用 R32。设备不支持窄格式时使用更宽的格式。以上不含可选镜面、速度、阴影、后处理和历史资源。
 
-`ShadingModelID = 0` 专用于未写入的像素，清屏时置零；`1` 为 Unlit，`2` 为 Default Lit。Unlit 将最终无光照颜色写入初始 SceneColor，不再计算直接或间接光。不要用 Albedo 的 Alpha 判断有效性，AO 为零的表面仍然有效。材质模型与实例索引必须按像素精确读取，不能双线性过滤。
+`ShadingModelID = 0` 专用于未写入的像素，清屏时置零；`1` 为 Unlit，`2` 为 Default Lit，`3` 为 Lambert。Unlit 将最终无光照颜色写入初始 SceneColor，不再计算直接或间接光。不要用 Albedo 的 Alpha 判断有效性，AO 为零的表面仍然有效。材质模型与实例索引必须按像素精确读取，不能双线性过滤。
 
 不保存 Position。使用像素中心、当前视图的内部尺寸及与本次光栅化匹配的逆投影矩阵重建视图空间位置。沿用 RD 的反向 Z、NDC 范围和 Y 轴约定；不要重复反转深度或去除抖动。正交相机的观察方向单独处理。
 
@@ -281,7 +281,31 @@ auto ao = graph.add_compute_pass<AOData>(
 
 表中是资源契约，不要求每行都独占一次 GPU 调度。若没有消费者需要分离的光照结果，允许将直接光、间接光与合成融合为一次 Compute Dispatch。第 2 节的 `add_deferred_lighting_pass()` 封装这组操作；它并不要求现有分簇代码必须读取 HZB。
 
-### 8.5 Deferred Lighting 内核
+在编辑器底部的 **Render Graph** 面板中，`Depth Prepass` 写入视口深度，按需同时输出 `NormalRoughness` 和 `VoxelGI`。环境启用 SSAO 或 SSIL 时，`Depth Downsample` 生成共享的分层线性深度。SSIL 和 SSR 使用 `PreviousColor`，即上帧保存的场景颜色。半分辨率 SSR 输出全尺寸反射结果；全分辨率 SSR 还输出 `SSRMipLevel`，供 `Deferred G-Buffer` 采样反射金字塔。点击效果输出旁的眼睛可以预览纹理。
+
+`Shadow Map` 显示本帧实际提交的方向光与局部光图集绘制，`Omni Cube Shadows` 包含立方体绘制和双抛物面转换。复用已缓存的阴影时，可能只有图集读取，没有绘制节点。方向光图集可预览；局部光图集包含未更新区域，不提供整图预览。
+
+`Cluster Build` 包含簇缓冲清零、光栅化与计算打包。没有分簇元素时只执行 `Cluster Clear`。`Clusters` 缓冲既供材质阶段查询贴花与反射探针，也供需要局部光源的光照阶段读取。
+
+启用 SDFGI 时，`SDFGI Update Probes` 更新各级联当前历史层和累积值，`SDFGI Store Probes` 将累积值编码到探针图集。`SDFGI`、`VoxelGI` 或 `SDFGI + VoxelGI` 展示本视口实际使用的一次间接光计算。`GIAmbient` 和 `GIReflection` 可以预览，由需要间接光的 `Deferred G-Buffer` 材质采样，不另设合成 Pass。体素烘焙、距离场构建和级联光照注入不在这些节点内。
+
+`Forward Opaque` 在直接光照之后补绘需要前向着色的不透明材质，包括次表面散射材质。启用散射时，`SSS Horizontal` 和 `SSS Vertical` 通过可预览的临时纹理 `SSSIntermediate` 传递漫反射结果，`Merge Specular` 随后加回独立镜面光。宽或高不足 8 像素时跳过散射，仍合成镜面光。
+
+透明材质按需触发 `Copy Screen Texture`、`Copy Depth Texture`。`Transparent` 使用原有的排序和混合模式，加载场景颜色与深度，不覆盖运动矢量。空透明列表没有绘制节点。`ScreenCopy` 是透明绘制前的快照；`SceneColor` 预览取最后一个场景颜色执行段的结果，尚未经过色调映射。
+
+TAA 首帧、更换相机或帧不连续时，`TAA Seed History` 只初始化颜色和双通道速度历史。连续帧的 `TAA Resolve` 读取深度、场景颜色、当前和上一帧速度及颜色历史，生成临时 `TAAResolved`。`TAA Store History` 同时更新场景颜色和两份历史。历史预览显示写回后的内容。
+
+原生分辨率启用 NVIDIA DLAA 时，`NVIDIA DLAA` 和 `DLAA Resolve` 替代 TAA。启用 DLSS 神经渲染后，色调映射后的 SDR 颜色还会经过实际的神经渲染轮次，按需缩放输入、合成和写回。仅查看原图时仍评估神经历史，不写回显示颜色。`SceneColor` 仍是色调映射前的 HDR 颜色。FSR2 是独立的时域放大路径，`UpscaledColor` 为目标分辨率输出。驱动和 FSR2 内部历史不计入图内临时资源。
+
+`Depth of Field` 更新当前 HDR 颜色，`Auto Exposure` 生成新的 1×1 曝光纹理，`Glow / Bloom` 写入实际使用的模糊层级。`Tonemap` 消费当前颜色、曝光和辉光。FXAA 在 Tonemap 内执行；SMAA、空间放大和需要单独执行的视口缩放各自显示为节点。`DisplayColor` 是 3D 视口输出（启用神经渲染时包含最终写回），不含随后绘制的界面。2D MSAA 目标显示为 `DisplayColorMSAA`，不直接读取多重采样纹理。
+
+### 8.5 全帧编译与查看器范围
+
+局部图先校验绑定、裁剪无用节点、分配资源并录制命令。设备提交前，帧编译器汇集当前提交周期中所有视口的存活 Pass，按物理资源、纹理子范围和缓冲区字节范围连接读写依赖，保留外部录制器的顺序边界。编译结果和原生设备命令进入同一次拓扑排序。同步读回等强制提交会结束当前编译周期。启用 `render_graph_debug` 可查看 `RenderGraph frame` 汇总、命令区间和跨段依赖。
+
+查看器按视口展示编译器生成的依赖，不将原生设备命令重复显示为效果节点。每个效果节点显示内部多次调度的整体 GPU 时间。内部工作纹理、驱动管理的历史和图外录制的合成器等工作不计入临时资源估算；节点耗时之和不代表整帧耗时。临时资源仍在局部录制前分配，不支持跨段物理堆别名。
+
+### 8.6 Deferred Lighting 内核
 
 按内部渲染分辨率调度，每个有效线程处理一个像素。工作组大小由 Pipeline 提供，非整除尺寸必须做边界检查。执行顺序如下：
 
@@ -294,14 +318,14 @@ auto ao = graph.add_compute_pass<AOData>(
 
 当某类灯光、阴影或材质功能尚无等价实现时，应在构图前回退受影响的材质或视图，不允许静默丢灯、忽略实例遮罩或关闭阴影。
 
-### 8.6 现有效果与调试
+### 8.7 现有效果与调试
 
 - **SSR**：适配现有法线和粗糙度输入。若旧效果要求打包纹理，声明转换 Pass 或增加直接读取 G1/G2 的变体。保留本分支自适应 SSR、着色率调试视图及其历史资源，不能将当前帧颜色误当成上一帧输入。
 - **SSS 与 CompositorEffect**：消费者请求独立镜面分量时，生产端必须实际写入该附件。若没有兼容输出，构图时选择 Forward+，不能只清除 Pipeline 标志。
 - **运动矢量**：相机、刚体和骨骼动画使用一致的前帧变换。前向特殊物体也要提供正确速度，避免 TAA 在遮挡边界拖影。
 - **调试视图**：提供 Base Color、解码法线、ORM、模型 ID、实例索引、重建深度、每像素灯数、直接光、间接光和前向回退原因。比较画面时锁定相机、曝光、抖动序列和阴影更新策略。
 
-### 8.7 Deferred 验收场景
+### 8.8 Deferred 验收场景
 
 | 场景 | 验收条件 |
 | --- | --- |

@@ -42,6 +42,9 @@ struct ID3D12Resource;
 namespace RendererRD {
 
 class CopyEffects;
+namespace RG {
+class RenderGraph;
+}
 
 class DLSSEffect {
 	struct Dispatch {
@@ -68,8 +71,9 @@ class DLSSEffect {
 
 public:
 	DLSSEffect();
-	bool process_dlaa(const RenderDataRD *p_data, CopyEffects &p_copy);
-	void process_neural_rendering(const RenderDataRD *p_data, CopyEffects &p_copy);
+	bool is_enabled() const { return mode != 0; }
+	bool process_dlaa(const RenderDataRD *p_data, CopyEffects &p_copy, RG::RenderGraph *p_graph);
+	void process_neural_rendering(const RenderDataRD *p_data, CopyEffects &p_copy, RG::RenderGraph *p_graph);
 };
 
 } // namespace RendererRD

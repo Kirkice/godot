@@ -30,13 +30,37 @@
 
 #include "render_graph.h"
 
+#ifdef DEBUG_ENABLED
+#include "render_graph_capture.h"
+#include "render_graph_preview.h"
+#include "core/object/callable_mp.h"
+#endif
+
+#include "core/string/print_string.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/safe_refcount.h"
 
 namespace RendererRD::RG {
 
 namespace {
 struct Formats : RenderingDeviceCommons {
+	using RenderingDeviceCommons::FORMAT_NAMES;
 	using RenderingDeviceCommons::get_image_required_mipmaps;
+
+	static uint64_t estimate_bytes(const RD::TextureFormat &p_texture) {
+		// Size a single block through RD, then accumulate in 64 bits even for large volumes.
+		uint32_t bw, bh;
+		get_compressed_image_format_block_dimensions(p_texture.format, bw, bh);
+		const uint64_t block_bytes = get_image_format_required_size(p_texture.format, bw, bh, 1, 1);
+		uint64_t bytes = 0;
+		for (uint32_t mip = 0; mip < p_texture.mipmaps; ++mip) {
+			const uint32_t width = MAX(1u, p_texture.width >> mip);
+			const uint32_t height = MAX(1u, p_texture.height >> mip);
+			bytes += block_bytes * ((width + bw - 1) / bw) * ((height + bh - 1) / bh) * MAX(1u, p_texture.depth >> mip);
+		}
+		return bytes * p_texture.array_layers * TEXTURE_SAMPLES_COUNT[p_texture.samples];
+	}
+
 	static uint8_t aspects(DataFormat p_format) {
 		uint8_t bits = (format_has_depth(p_format) ? 2 : 0) | (format_has_stencil(p_format) ? 4 : 0);
 		return bits ? bits : 1;
@@ -192,7 +216,6 @@ void RenderGraph::depends_on(PassID p_pass, PassID p_predecessor) {
 		return;
 	}
 	passes[p_pass].after.push_back(p_predecessor);
-	passes[p_pass].explicit_order = true;
 }
 
 uint32_t RenderGraph::access(PassID p_pass, uint64_t p_graph, Kind p_kind, Access p_access) {
@@ -262,6 +285,29 @@ void PassBuilder::import_uniform_set(uint32_t p_set, RID p_uniform_set) {
 		return;
 	}
 	pass.imported_sets[p_set] = p_uniform_set;
+}
+
+void PassBuilder::read_imported(Binding p_at, TextureHandle p_texture) {
+	Access a = binding(Use::SAMPLE, Mode::READ, p_at);
+	a.imported_binding = true;
+	texture(p_texture, a);
+}
+
+void PassBuilder::read_imported(Binding p_at, BufferHandle p_buffer) {
+	Access a = binding(Use::STORAGE, Mode::READ, p_at);
+	a.imported_binding = true;
+	buffer(p_buffer, a);
+}
+
+TextureHandle EffectPassBuilder::write_color(TextureHandle p_texture) {
+	return texture(p_texture, binding(Use::COLOR, Mode::WRITE, { INVALID, 0 }));
+}
+
+TextureHandle EffectPassBuilder::update_depth(TextureHandle p_texture) {
+	// Atlas updates only overwrite the scheduled tiles. Preserve cached tiles.
+	Access a = binding(Use::DEPTH, Mode::READ_WRITE);
+	a.load = LoadOp::LOAD;
+	return texture(p_texture, a);
 }
 
 void PassBuilder::sampled_texture(Binding p_at, TextureHandle p_texture, RID p_sampler) {
@@ -370,6 +416,181 @@ void RenderGraph::export_buffer(BufferHandle p_src, BufferHandle p_dst) {
 	if (can_export(p_dst.graph, p_dst.version)) {
 		copy_buffer(p_src, p_dst);
 	}
+}
+
+void RenderGraph::set_debug(bool p_dump, bool p_profile) {
+	if (frozen) {
+		fail("Cannot change render graph diagnostics after compilation.");
+		return;
+	}
+	debug_dump = p_dump;
+	debug_profile = p_profile;
+}
+
+static constexpr const char *types[] = { "Raster", "Compute", "Copy", "Mixed" };
+static constexpr const char *modes[] = { "read", "write", "read-write" };
+static constexpr const char *uses[] = { "sample", "image", "color", "depth", "storage", "uniform", "indirect", "copy-src", "copy-dst", "resolve-src", "resolve-dst" };
+
+#ifdef DEBUG_ENABLED
+void RenderGraph::watch_view(RID p_target, Size2i p_size) {
+	if (GraphCapture::current()) {
+		capture_target = p_target;
+		capture_size = p_size;
+		debug_profile = true;
+	}
+}
+
+void RenderGraph::capture_snapshot(const LocalVector<RID> &p_physical) const {
+	GraphCapture &capture = *GraphCapture::current();
+	Array nodes;
+	for (PassID id = 0; id < passes.size(); ++id) {
+		const Pass &pass = passes[id];
+		PackedInt32Array edges;
+		for (PassID pred : pass.after) {
+			edges.push_back(pred);
+		}
+		Array accesses;
+		for (const Access &access : pass.accesses) {
+			const Version &v = versions[access.version];
+			const Range &r = access.range;
+			const String range = r.bytes ? vformat("offset %d, %d bytes", r.offset, r.bytes) : vformat("mip %d+%d, layer %d+%d, aspects %d", r.mip, r.mips, r.layer, r.layers, r.aspects);
+			accesses.push_back(Dictionary{
+					{ "name", resources[v.resource].name }, { "version", access.version },
+					{ "slot", int(v.slot) }, { "parent", int(v.parent) }, { "mode", modes[int(access.mode)] },
+					{ "use", uses[int(access.use)] }, { "range", range } });
+		}
+		nodes.push_back(Dictionary{
+				{ "id", id }, { "name", pass.name }, { "type", types[int(pass.type)] },
+				{ "position", -1 }, { "after", edges }, { "accesses", accesses }, { "gpu_ms", -1.0 } });
+	}
+	for (uint32_t i = 0; i < order.size(); ++i) {
+		Dictionary node = nodes[order[i]];
+		node["position"] = i;
+	}
+
+	// Only the last logical occupant of a physical texture is still readable here.
+	HashMap<RID, uint32_t> last_slot;
+	for (uint32_t i = 0; i < slots.size(); ++i) {
+		uint32_t *prior = last_slot.getptr(p_physical[i]);
+		if (!prior || slots[*prior].last < slots[i].last) {
+			last_slot[p_physical[i]] = i;
+		}
+	}
+	Array physical;
+	uint64_t bytes = 0;
+	RID preview;
+	RID surface;
+	for (uint32_t i = 0; i < slots.size(); ++i) {
+		const Slot &slot = slots[i];
+		const Resource &desc = slot.desc;
+		const RID rid = p_physical[i];
+		const bool texture = desc.kind == Kind::TEXTURE;
+		const uint64_t size = texture ? Formats::estimate_bytes(desc.texture) : desc.buffer.size;
+		const bool last = last_slot[rid] == i;
+		if (last && desc.external.is_null()) {
+			bytes += size;
+		}
+		const bool readable = last && texture && GraphPreview::supports(desc.name, desc.texture);
+		if (readable && !capture.preview_graph && capture.preview_view == capture_target.get_id() && capture.preview_name == desc.name) {
+			// These targets can change again after temporal resolution, DOF or NR.
+			// Scratch textures must instead be sampled before their next reuse.
+			if (desc.name == "SceneColor" || desc.name == "UpscaledColor" || desc.name == "Velocity" || desc.name == "DisplayColor") {
+				capture.final_texture = rid;
+				capture.final_graph = identity;
+			} else {
+				preview = rid;
+			}
+		}
+		if (last && desc.name == "SurfaceModel") {
+			surface = rid;
+		}
+		physical.push_back(Dictionary{
+				{ "name", desc.name }, { "first", slot.first }, { "last", slot.last }, { "rid", rid.get_id() },
+				{ "bytes", size }, { "imported", desc.external.is_valid() }, { "preview", readable },
+				{ "format", texture ? Formats::FORMAT_NAMES[desc.texture.format] : "Buffer" },
+				{ "width", texture ? desc.texture.width : 0 }, { "height", texture ? desc.texture.height : 0 } });
+	}
+	capture.views.push_back(Dictionary{
+			{ "frame", rd->get_frames_drawn() }, { "viewport", capture_target.get_id() },
+			{ "width", capture_size.x }, { "height", capture_size.y }, { "bytes", bytes },
+			{ "passes", nodes }, { "slots", physical }, { "live", order.size() },
+			{ "graph", identity }, { "versions", versions.size() },
+			{ "marker", vformat("RG End @%d", identity) } });
+	capture.outstanding++;
+	if (preview.is_valid()) {
+		capture.preview_graph = identity;
+		capture.preview_error = GraphPreview::capture(rd, preview, capture.preview_name, surface, callable_mp_static(&GraphCapture::preview_ready).bind(identity));
+		if (!capture.preview_error.is_empty()) {
+			capture.preview_graph = 0;
+		}
+	}
+}
+#endif
+
+void RenderGraph::dump_plan(const LocalVector<RID> &p_physical) const {
+
+	print_line(vformat("RenderGraph: %d live, %d culled (first/last are inclusive execution positions)", order.size(), passes.size() - order.size()));
+	LocalVector<uint32_t> positions;
+	positions.resize(passes.size());
+	for (uint32_t &position : positions) {
+		position = INVALID;
+	}
+	for (uint32_t i = 0; i < order.size(); ++i) {
+		positions[order[i]] = i;
+	}
+	for (PassID id = 0; id < passes.size(); ++id) {
+		const Pass &pass = passes[id];
+		const bool live = positions[id] != INVALID;
+		String line = vformat("  #%d %s %s ", id, types[int(pass.type)], pass.name);
+		line += live ? vformat("position=%d", positions[id]) : "culled: no path to an export, side effect or opaque pass";
+		line += " depends_on:";
+		for (PassID pred : pass.after) {
+			line += vformat(" #%d", pred);
+		}
+		print_line(line);
+		const bool preview = live && pass.name.containsn("preview");
+		for (const Access &a : pass.accesses) {
+			const Version &v = versions[a.version];
+			String access = vformat("    %s %s %s v%d", modes[int(a.mode)], uses[int(a.use)], resources[v.resource].name, a.version);
+			if (a.mode != Mode::READ) {
+				access += vformat(" (parent v%d)", v.parent);
+			}
+			const Range &r = a.range;
+			access += r.bytes ? vformat(" offset=%d bytes=%d", r.offset, r.bytes) : vformat(" mip=%d+%d layer=%d+%d aspects=%d", r.mip, r.mips, r.layer, r.layers, r.aspects);
+			if (live) {
+				access += vformat(" slot=%d", v.slot);
+				if (preview && a.mode != Mode::WRITE) {
+					access += slots[v.slot].last == positions[id] ? " [preview read at last use; may extend lifetime]" : " [preview read]";
+				}
+			}
+			print_line(access);
+		}
+		for (const Transfer &copy : pass.transfers) {
+			print_line(vformat("    %s slot=%d -> slot=%d", copy.resolve ? "resolve" : "copy", copy.src, copy.dst));
+		}
+	}
+
+	// All physical allocations are acquired before recording. Count aliased slots only once.
+	HashSet<RID> allocations;
+	uint64_t bytes = 0;
+	for (uint32_t i = 0; i < slots.size(); ++i) {
+		const Slot &slot = slots[i];
+		const Resource &desc = slot.desc;
+		const RID rid = p_physical[i];
+		String line = vformat("  slot=%d %s first=%d last=%d RID=%d", i, desc.name, slot.first, slot.last, rid.get_id());
+		if (desc.external.is_valid()) {
+			line += " imported";
+		} else if (allocations.has(rid)) {
+			line += " reused";
+		} else {
+			allocations.insert(rid);
+			const uint64_t size = desc.kind == Kind::BUFFER ? desc.buffer.size : Formats::estimate_bytes(desc.texture);
+			bytes += size;
+			line += vformat(" transient bytes=%d", size);
+		}
+		print_line(line);
+	}
+	print_line(vformat("RenderGraph: transient peak estimate=%d bytes (%d unique allocations, not device VRAM)", bytes, allocations.size()));
 }
 
 Error RenderGraph::compile() {

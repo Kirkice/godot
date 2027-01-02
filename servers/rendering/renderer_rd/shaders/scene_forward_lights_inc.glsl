@@ -314,6 +314,18 @@ float quick_hash(vec2 pos) {
 	return fract(magic.z * fract(dot(pos, magic.xy)));
 }
 
+mat2 shadow_disk_rotation(float taa_frame_count) {
+#ifdef MODE_DEFERRED_COMPUTE
+	vec2 pixel_center = vec2(gl_GlobalInvocationID.xy) + 0.5;
+#else
+	vec2 pixel_center = gl_FragCoord.xy;
+#endif
+	float r = quick_hash(pixel_center + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
+	float sr = sin(r);
+	float cr = cos(r);
+	return mat2(vec2(cr, -sr), vec2(sr, cr));
+}
+
 half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec4 coord, float taa_frame_count) {
 	vec2 pos = coord.xy;
 	float depth = coord.z;
@@ -323,13 +335,7 @@ half sample_directional_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec
 		return half(textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos, depth, 1.0)));
 	}
 
-	mat2 disk_rotation;
-	{
-		float r = quick_hash(gl_FragCoord.xy + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
-		float sr = sin(r);
-		float cr = cos(r);
-		disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
-	}
+	mat2 disk_rotation = shadow_disk_rotation(taa_frame_count);
 
 	float avg = 0.0;
 
@@ -350,13 +356,7 @@ half sample_pcf_shadow(texture2D shadow, vec2 shadow_pixel_size, vec3 coord, flo
 		return half(textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos, depth, 1.0)));
 	}
 
-	mat2 disk_rotation;
-	{
-		float r = quick_hash(gl_FragCoord.xy + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
-		float sr = sin(r);
-		float cr = cos(r);
-		disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
-	}
+	mat2 disk_rotation = shadow_disk_rotation(taa_frame_count);
 
 	float avg = 0.0;
 
@@ -376,13 +376,7 @@ half sample_omni_pcf_shadow(texture2D shadow, float blur_scale, vec2 coord, vec4
 		return half(textureProj(sampler2DShadow(shadow, shadow_sampler), vec4(pos, depth, 1.0)));
 	}
 
-	mat2 disk_rotation;
-	{
-		float r = quick_hash(gl_FragCoord.xy + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
-		float sr = sin(r);
-		float cr = cos(r);
-		disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
-	}
+	mat2 disk_rotation = shadow_disk_rotation(taa_frame_count);
 
 	float avg = 0.0;
 	vec2 offset_scale = blur_scale * 2.0 * scene_data_block.data.shadow_atlas_pixel_size / uv_rect.zw;
@@ -417,13 +411,7 @@ half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_
 	float blocker_count = 0.0;
 	float blocker_average = 0.0;
 
-	mat2 disk_rotation;
-	{
-		float r = quick_hash(gl_FragCoord.xy + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
-		float sr = sin(r);
-		float cr = cos(r);
-		disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
-	}
+	mat2 disk_rotation = shadow_disk_rotation(taa_frame_count);
 
 	SPEC_CONSTANT_LOOP_ANNOTATION
 	for (uint i = 0; i < sc_directional_penumbra_shadow_samples(); i++) {
@@ -438,7 +426,8 @@ half sample_directional_soft_shadow(texture2D shadow, vec3 pssm_coord, vec2 tex_
 	if (blocker_count > 0.0) {
 		//blockers found, do soft shadow
 		blocker_average /= blocker_count;
-		float penumbra = (-pssm_coord.z + blocker_average) / (1.0 - blocker_average);
+		// Reverse-Z blockers on the near plane must not generate infinite offsets.
+		float penumbra = (blocker_average - pssm_coord.z) / max(1.0 - blocker_average, 1e-5);
 		tex_scale *= penumbra;
 
 		float s = 0.0;
@@ -491,7 +480,12 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	// Omni light attenuation.
 	vec3 light_rel_vec = omni_lights.data[idx].position - vertex;
 	float light_length = length(light_rel_vec);
-	half omni_attenuation = get_omni_attenuation(light_length, omni_lights.data[idx].inv_radius, omni_lights.data[idx].attenuation);
+#ifdef MODE_DEFERRED_LIGHTING
+	if (light_length * omni_lights.data[idx].inv_radius >= 1.0) {
+		return;
+	}
+#endif
+	vec3 light_rel_vec_norm = light_rel_vec / light_length;
 
 	// Compute size.
 	half size = half(0.0);
@@ -500,6 +494,14 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 		size = half(1.0) / sqrt(half(1.0) + t * t);
 		size = max(half(1.0) - size, half(0.0));
 	}
+
+#ifdef MODE_DEFERRED_LIGHTING
+	// Deferred Lambert/Burley and GGX all use the size-adjusted NdotL from light_compute.
+	if (size + dot(normal, hvec3(light_rel_vec_norm)) <= half(0.0)) {
+		return;
+	}
+#endif
+	half omni_attenuation = get_omni_attenuation(light_length, omni_lights.data[idx].inv_radius, omni_lights.data[idx].attenuation);
 
 	half shadow = half(1.0);
 #ifndef SHADOWS_DISABLED
@@ -530,13 +532,7 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 			float blocker_count = 0.0;
 			float blocker_average = 0.0;
 
-			mat2 disk_rotation;
-			{
-				float r = quick_hash(gl_FragCoord.xy + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
-				float sr = sin(r);
-				float cr = cos(r);
-				disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
-			}
+			mat2 disk_rotation = shadow_disk_rotation(taa_frame_count);
 
 			vec3 basis_normal = shadow_dir;
 			vec3 v0 = abs(basis_normal.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
@@ -633,6 +629,12 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	}
 #endif
 
+#ifdef MODE_DEFERRED_LIGHTING
+	// Match light_compute's attenuation test before sampling the projector.
+	if (omni_attenuation * shadow <= HALF_FLT_MIN) {
+		return;
+	}
+#endif
 	vec3 color = omni_lights.data[idx].color;
 
 #ifdef LIGHT_TRANSMITTANCE_USED
@@ -733,7 +735,6 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 		}
 	}
 
-	vec3 light_rel_vec_norm = light_rel_vec / light_length;
 	light_compute(normal, hvec3(light_rel_vec_norm), eye_vec, size, hvec3(color), false, omni_attenuation * shadow, f0, roughness, metallic, half(omni_lights.data[idx].specular_amount), albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 			backlight,
@@ -793,15 +794,15 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	// Spot light attenuation.
 	vec3 light_rel_vec = spot_lights.data[idx].position - vertex;
 	float light_length = length(light_rel_vec);
+#ifdef MODE_DEFERRED_LIGHTING
+	if (light_length * spot_lights.data[idx].inv_radius >= 1.0) {
+		return;
+	}
+#endif
 	hvec3 light_rel_vec_norm = hvec3(light_rel_vec / light_length);
-	half spot_attenuation = get_omni_attenuation(light_length, spot_lights.data[idx].inv_radius, spot_lights.data[idx].attenuation);
 	vec3 spot_dir = spot_lights.data[idx].direction;
 	float cone_angle = spot_lights.data[idx].cone_angle;
 	float scos = max(dot(-vec3(light_rel_vec_norm), spot_dir), cone_angle);
-
-	// This conversion to a highp float is crucial to prevent light leaking due to precision errors.
-	float spot_rim = max(1e-4, (1.0 - scos) / (1.0 - cone_angle));
-	spot_attenuation *= half(1.0 - pow(spot_rim, spot_lights.data[idx].cone_attenuation));
 
 	// Compute size.
 	half size = half(0.0);
@@ -810,6 +811,16 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 		size = half(1.0) / sqrt(half(1.0) + t * t);
 		size = max(half(1.0) - size, half(0.0));
 	}
+
+#ifdef MODE_DEFERRED_LIGHTING
+	if (scos <= cone_angle || size + dot(normal, light_rel_vec_norm) <= half(0.0)) {
+		return;
+	}
+#endif
+	half spot_attenuation = get_omni_attenuation(light_length, spot_lights.data[idx].inv_radius, spot_lights.data[idx].attenuation);
+	// This conversion to a highp float is crucial to prevent light leaking due to precision errors.
+	float spot_rim = max(1e-4, (1.0 - scos) / (1.0 - cone_angle));
+	spot_attenuation *= half(1.0 - pow(spot_rim, spot_lights.data[idx].cone_attenuation));
 
 	half shadow = half(1.0);
 #ifndef SHADOWS_DISABLED
@@ -835,13 +846,7 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 			float blocker_count = 0.0;
 			float blocker_average = 0.0;
 
-			mat2 disk_rotation;
-			{
-				float r = quick_hash(gl_FragCoord.xy + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
-				float sr = sin(r);
-				float cr = cos(r);
-				disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
-			}
+			mat2 disk_rotation = shadow_disk_rotation(taa_frame_count);
 
 			float uv_size = spot_lights.data[idx].soft_shadow_size * z_norm * spot_lights.data[idx].soft_shadow_scale;
 			vec2 clamp_max = spot_lights.data[idx].atlas_rect.xy + spot_lights.data[idx].atlas_rect.zw;
@@ -887,6 +892,11 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	}
 #endif // SHADOWS_DISABLED
 
+#ifdef MODE_DEFERRED_LIGHTING
+	if (spot_attenuation * shadow <= HALF_FLT_MIN) {
+		return;
+	}
+#endif
 	vec3 color = spot_lights.data[idx].color;
 
 #ifdef LIGHT_TRANSMITTANCE_USED
@@ -1006,6 +1016,12 @@ void light_process_area(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	half dist = saturateHalf(length(closest_point_local_to_light - pos_local_to_light));
 
 	half light_length = max(half(0.0), dist);
+#ifdef MODE_DEFERRED_LIGHTING
+	// Range starts at the closest point on the rectangle, not the light center.
+	if (float(light_length) * area_lights.data[idx].inv_radius >= 1.0) {
+		return;
+	}
+#endif
 	half light_attenuation_raw = saturateHalf(get_omni_attenuation(light_length, area_lights.data[idx].inv_radius, area_lights.data[idx].attenuation));
 	half light_attenuation_ltc = saturateHalf(light_attenuation_raw * light_length * light_length); // solid angle already decreases by inverse square, so attenuation power is 2.0 by default -> subtract 2.0
 	half shadow = half(1.0);
@@ -1037,13 +1053,7 @@ void light_process_area(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 			float blocker_count = 0.0;
 			float blocker_average = 0.0;
 
-			mat2 disk_rotation;
-			{
-				float r = quick_hash(gl_FragCoord.xy + vec2(taa_frame_count * 5.588238)) * 2.0 * M_PI;
-				float sr = sin(r);
-				float cr = cos(r);
-				disk_rotation = mat2(vec2(cr, -sr), vec2(sr, cr));
-			}
+			mat2 disk_rotation = shadow_disk_rotation(taa_frame_count);
 
 			vec3 basis_normal = shadow_dir;
 			vec3 v0 = abs(basis_normal.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
@@ -1128,6 +1138,11 @@ void light_process_area(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	}
 #endif
 	light_attenuation_ltc = light_attenuation_ltc * shadow;
+#ifdef MODE_DEFERRED_LIGHTING
+	if (light_attenuation_ltc == half(0.0)) {
+		return;
+	}
+#endif
 	half light_attenuation = light_attenuation_raw * shadow;
 	hvec3 color = hvec3(area_lights.data[idx].color);
 	float max_mipmap = area_lights.data[idx].cone_angle;

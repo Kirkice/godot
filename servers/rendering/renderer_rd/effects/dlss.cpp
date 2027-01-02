@@ -36,6 +36,7 @@
 #include "core/config/project_settings.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/effects/copy_effects.h"
+#include "servers/rendering/renderer_rd/render_graph.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_viewport.h"
@@ -92,10 +93,7 @@ bool DLSSEffect::_dispatch(const RenderDataRD *p_data, CopyEffects &p_copy, Size
 	return err == OK;
 }
 
-bool DLSSEffect::process_dlaa(const RenderDataRD *p_data, CopyEffects &p_copy) {
-	if (!mode) {
-		return false;
-	}
+bool DLSSEffect::process_dlaa(const RenderDataRD *p_data, CopyEffects &p_copy, RG::RenderGraph *p_graph) {
 	RenderSceneBuffersRD *rb = p_data->render_buffers.ptr();
 	if (rb->get_view_count() != 1 || rb->get_internal_size() != rb->get_target_size() || rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED || p_data->transparent_bg) {
 		return false;
@@ -118,21 +116,48 @@ bool DLSSEffect::process_dlaa(const RenderDataRD *p_data, CopyEffects &p_copy) {
 	reset = last_color != color || last_camera != main_view->camera || last_frame + 1 != frame;
 	const Size2i size = rb->get_internal_size();
 	const RID output = rb->create_texture(SNAME("DLSS"), SNAME("output"), RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT);
-	if (!_dispatch(p_data, p_copy, size, color, rb->get_depth_texture(), rb->get_velocity_buffer(false), output)) {
+	const RID depth = rb->get_depth_texture();
+	const RID motion = rb->get_velocity_buffer(false);
+	bool submitted = false;
+	auto evaluate = [&]() { submitted = _dispatch(p_data, p_copy, size, color, depth, motion, output); };
+	auto resolve = [&]() {
+		if (submitted) {
+			p_copy.copy_to_rect(output, color, Rect2i(Point2i(), size));
+		}
+	};
+	if (p_graph) {
+		const auto scene = p_graph->import_texture("SceneColor", color);
+		RG::TextureHandle result;
+		p_graph->add_effect_pass("NVIDIA DLAA", [&](RG::EffectPassBuilder &b) {
+			b.read(scene);
+			b.read(p_graph->import_texture("Depth", depth));
+			b.read(p_graph->import_texture("Velocity", motion));
+			result = b.write(p_graph->import_texture("DLAAOutput", output, false));
+		}, evaluate);
+		p_graph->add_effect_pass("DLAA Resolve", [&](RG::EffectPassBuilder &b) {
+			b.read(result);
+			b.write(scene);
+		}, resolve);
+		if (p_graph->compile() != OK || p_graph->execute() != OK) {
+			WARN_PRINT_ONCE("DLAA: using direct recording: " + p_graph->get_error());
+			p_graph = nullptr;
+		}
+	}
+	if (!p_graph) {
+		evaluate();
+		resolve();
+	}
+	if (!submitted) {
 		return false;
 	}
-	p_copy.copy_to_rect(output, color, Rect2i(Point2i(), size));
 	last_color = color;
 	last_camera = main_view->camera;
 	last_frame = frame;
 	return true;
 }
 
-void DLSSEffect::process_neural_rendering(const RenderDataRD *p_data, CopyEffects &p_copy) {
+void DLSSEffect::process_neural_rendering(const RenderDataRD *p_data, CopyEffects &p_copy, RG::RenderGraph *p_graph) {
 	RS *rs = RS::get_singleton();
-	if (!rs->is_dlss_neural_rendering_enabled()) {
-		return;
-	}
 	RenderSceneBuffersRD *rb = p_data->render_buffers.ptr();
 	TextureStorage *storage = TextureStorage::get_singleton();
 	const RID target = rb->get_render_target();
@@ -169,9 +194,6 @@ void DLSSEffect::process_neural_rendering(const RenderDataRD *p_data, CopyEffect
 		const RID small_depth = work_texture(SNAME("depth"), RD::DATA_FORMAT_R32_SFLOAT);
 		const RID small_motion = work_texture(SNAME("motion"), RD::DATA_FORMAT_R16G16_SFLOAT);
 		ERR_FAIL_COND(input.is_null() || small_depth.is_null() || small_motion.is_null());
-		if (!compositor.prepare(original, depth, motion, input, small_depth, small_motion, work_size)) {
-			return;
-		}
 		depth = small_depth;
 		motion = small_motion;
 	}
@@ -199,24 +221,104 @@ void DLSSEffect::process_neural_rendering(const RenderDataRD *p_data, CopyEffect
 	// Keep the original work image for the final residual. Each RD callback
 	// declares the previous pass's output as an SRV, ordering the UAV writes.
 	const RID scratch = settings.passes > 1 ? work_texture(SNAME("scratch"), RD::DATA_FORMAT_R16G16B16A16_SFLOAT) : RID();
-	RID source = input;
-	for (int pass = 1; pass <= settings.passes; pass++) {
-		const RID destination = (settings.passes - pass) % 2 == 0 ? output : scratch;
-		if (!_dispatch(p_data, p_copy, work_size, source, depth, motion, destination, pass, mask, settings)) {
+	const bool present = debug != 2 && (debug == 3 || (intensity != 0 && (color != 0 || detail != 0)));
+	const RID native_depth = rb->get_depth_texture();
+	const RID native_motion = rb->get_velocity_buffer(false);
+	auto prepare = [&]() { return compositor.prepare(original, native_depth, native_motion, input, depth, motion, work_size); };
+	auto composite = [&]() { return compositor.resolve(original, input, output, resolved, native_size, intensity, color, detail, debug); };
+	auto blit = [&]() {
+		const RID framebuffer = storage->render_target_get_rd_framebuffer(target);
+		p_copy.copy_to_fb_rect(resolved, framebuffer, Rect2i(Point2i(), native_size), false, false, false, false, RID(), false, true);
+		RENDER_TIMESTAMP("DLSS Neural Rendering End");
+	};
+	auto destination = [&](int p_pass) { return (settings.passes - p_pass) % 2 == 0 ? output : scratch; };
+	auto evaluate = [&](int p_pass) {
+		const RID source = p_pass == 1 ? input : destination(p_pass - 1);
+		if (!_dispatch(p_data, p_copy, work_size, source, depth, motion, destination(p_pass), p_pass, mask, settings)) {
+			return false;
+		}
+		if (p_pass == settings.passes) {
+			last_neural_frame = last_frame;
+		}
+		return true;
+	};
+
+	if (p_graph) {
+		RG::RenderGraph &graph = *p_graph;
+		const auto display = graph.import_texture("DisplayColor", original);
+		const auto full_depth = graph.import_texture("Depth", native_depth);
+		auto guide = full_depth;
+		auto velocity = graph.import_texture("Velocity", native_motion);
+		auto prepared = display;
+		bool ok = true;
+		if (scaled) {
+			graph.add_effect_pass("DLSS NR Prepare", [&](RG::EffectPassBuilder &b) {
+				b.read(display);
+				b.read(full_depth);
+				b.read(velocity);
+				prepared = b.write(graph.import_texture("NRInput", input, false));
+				guide = b.write(graph.import_texture("NRDepth", depth, false));
+				velocity = b.write(graph.import_texture("NRVelocity", motion, false));
+			}, [&]() { ok = prepare(); });
+		}
+		auto source = prepared;
+		auto result = graph.import_texture("NROutput", output, false);
+		RG::TextureHandle ping;
+		if (scratch.is_valid()) {
+			ping = graph.import_texture("NRScratch", scratch, false);
+		}
+		for (int pass = 1; pass <= settings.passes; pass++) {
+			graph.add_effect_pass("DLSS Neural Rendering " + itos(pass), [&](RG::EffectPassBuilder &b) {
+				b.read(source);
+				b.read(guide);
+				b.read(velocity);
+				if (mask.is_valid()) {
+					b.read(graph.import_texture("NRControlMask", mask));
+				}
+				auto &dst = destination(pass) == output ? result : ping;
+				dst = b.write(dst);
+				source = dst;
+			}, [&, pass]() { ok = ok && evaluate(pass); });
+		}
+		if (present) {
+			if (!direct) {
+				graph.add_effect_pass("DLSS NR Composite", [&](RG::EffectPassBuilder &b) {
+					b.read(display);
+					b.read(result);
+					if (scaled) {
+						b.read(prepared);
+						b.read(full_depth);
+						b.read(guide);
+					}
+					source = b.write(graph.import_texture("NRResolved", resolved, false));
+				}, [&]() { ok = ok && composite(); });
+			}
+			graph.add_effect_pass("DLSS NR Present", [&](RG::EffectPassBuilder &b) {
+				b.read(source);
+				b.write_color(display);
+			}, [&]() {
+				if (ok) {
+					blit();
+				}
+			}, RG::PassType::RASTER);
+		}
+		if (graph.compile() == OK && graph.execute() == OK) {
 			return;
 		}
-		source = destination;
+		WARN_PRINT_ONCE("DLSS NR: using direct recording: " + graph.get_error());
 	}
-	last_neural_frame = last_frame;
-	if (debug == 2 || (debug != 3 && (intensity == 0 || (color == 0 && detail == 0)))) {
-		return; // Keep evaluating history for a live comparison, but leave the original intact.
-	}
-	if (!direct && !compositor.resolve(original, input, output, resolved, native_size, intensity, color, detail, debug)) {
+
+	if (scaled && !prepare()) {
 		return;
 	}
-	const RID framebuffer = storage->render_target_get_rd_framebuffer(target);
-	p_copy.copy_to_fb_rect(resolved, framebuffer, Rect2i(Point2i(), native_size), false, false, false, false, RID(), false, true);
-	RENDER_TIMESTAMP("DLSS Neural Rendering End");
+	for (int pass = 1; pass <= settings.passes; pass++) {
+		if (!evaluate(pass)) {
+			return;
+		}
+	}
+	if (present && (direct || composite())) {
+		blit();
+	}
 }
 
 } // namespace RendererRD

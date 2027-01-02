@@ -4944,6 +4944,13 @@ bool RenderingDevice::uniform_set_is_valid(RID p_uniform_set) {
 	return uniform_set_owner.owns(p_uniform_set);
 }
 
+const LocalVector<RD::Uniform> *RenderingDevice::uniform_set_get_bindings(RID p_uniform_set) {
+	ERR_RENDER_THREAD_GUARD_V(nullptr);
+	const UniformSet *uniform_set = uniform_set_owner.get_or_null(p_uniform_set);
+	ERR_FAIL_NULL_V(uniform_set, nullptr);
+	return &uniform_set->bound_uniforms;
+}
+
 bool RenderingDevice::uniform_set_matches_shader(RID p_uniform_set, RID p_shader, uint32_t p_set) {
 	_THREAD_SAFE_METHOD_
 
@@ -6842,11 +6849,6 @@ void RenderingDevice::raytracing_list_end() {
 
 bool RenderingDevice::can_begin_command_list() const {
 	return render_thread_id == Thread::get_caller_id() && !draw_list.active && !compute_list.active && !raytracing_list.active;
-}
-
-void RenderingDevice::draw_command_synchronize() {
-	ERR_RENDER_THREAD_GUARD();
-	draw_graph.add_synchronization();
 }
 
 RenderingDevice::ComputeListID RenderingDevice::compute_list_begin() {

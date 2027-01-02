@@ -537,26 +537,18 @@ SSEffects::~SSEffects() {
 
 /* SS Downsampler */
 
-void SSEffects::downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uint32_t p_view, const Projection &p_projection) {
-	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
-	ERR_FAIL_NULL(uniform_set_cache);
-	MaterialStorage *material_storage = MaterialStorage::get_singleton();
-	ERR_FAIL_NULL(material_storage);
-
-	uint32_t view_count = p_render_buffers->get_view_count();
-	Size2i full_screen_size = p_render_buffers->get_internal_size();
-	Size2i size((full_screen_size.x + 1) / 2, (full_screen_size.y + 1) / 2);
-
-	// Make sure our buffers exist, buffers are automatically cleared if view count or size changes.
+SSEffects::DepthDownsample SSEffects::prepare_depth_downsample(const Ref<RenderSceneBuffersRD> &p_render_buffers) {
 	if (!p_render_buffers->has_texture(RB_SCOPE_SSDS, RB_LINEAR_DEPTH)) {
-		p_render_buffers->create_texture(RB_SCOPE_SSDS, RB_LINEAR_DEPTH, RD::DATA_FORMAT_R16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, size, view_count * 4, 5);
+		const Size2i size = (p_render_buffers->get_internal_size() + Size2i(1, 1)) / 2;
+		p_render_buffers->create_texture(RB_SCOPE_SSDS, RB_LINEAR_DEPTH, RD::DATA_FORMAT_R16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, size, p_render_buffers->get_view_count() * 4, 5);
 	}
 
-	// Downsample and deinterleave the depth buffer for SSAO and SSIL
-	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
-
 	int downsample_mode = SS_EFFECTS_DOWNSAMPLE;
-	bool use_mips = ssao_quality > RSE::ENV_SSAO_QUALITY_MEDIUM || ssil_quality > RSE::ENV_SSIL_QUALITY_MEDIUM;
+	// Each gather shader uses LOD 0 through Medium, even when the other
+	// effect or mixed resolutions require generating additional levels.
+	const uint32_t ao_mips = ssao_quality > RSE::ENV_SSAO_QUALITY_MEDIUM ? 4 : 1;
+	const uint32_t il_mips = ssil_quality > RSE::ENV_SSIL_QUALITY_MEDIUM ? 4 : 1;
+	bool use_mips = ao_mips > 1 || il_mips > 1;
 
 	if (ssao_quality == RSE::ENV_SSAO_QUALITY_VERY_LOW && ssil_quality == RSE::ENV_SSIL_QUALITY_VERY_LOW) {
 		downsample_mode = SS_EFFECTS_DOWNSAMPLE_HALF;
@@ -582,8 +574,24 @@ void SSEffects::downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uin
 		}
 	}
 
+	return { downsample_mode, use_half_size ? 1u : 0u, use_full_mips ? 5u : (use_mips ? 4u : 1u), ao_mips, il_mips };
+}
+
+void SSEffects::downsample_depth(const Ref<RenderSceneBuffersRD> &p_render_buffers, uint32_t p_view, const Projection &p_projection, const DepthDownsample &p_plan) {
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	ERR_FAIL_NULL(uniform_set_cache);
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL(material_storage);
+
+	const Size2i full_screen_size = p_render_buffers->get_internal_size();
+	Size2i size = (full_screen_size + Size2i(1, 1)) / 2;
+	const int downsample_mode = p_plan.mode;
+	const int depth_index = p_plan.first_mip;
+	const bool use_half_size = depth_index == 1;
+	const bool use_mips = p_plan.mip_count > 1;
+	const bool use_full_mips = p_plan.mip_count == 5;
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 	RID shader = ss_effects.downsample_shader.version_get_shader(ss_effects.downsample_shader_version, downsample_mode);
-	int depth_index = use_half_size ? 1 : 0;
 
 	RD::get_singleton()->draw_command_begin_label("Downsample Depth");
 
@@ -1910,6 +1918,20 @@ void SSEffects::sss_set_scale(float p_scale, float p_depth_scale) {
 	sss_depth_scale = p_depth_scale;
 }
 
+SSEffects::SubSurfaceScatteringPushConstant SSEffects::sss_parameters(const Projection &p_camera, const Size2i &p_size) const {
+	const Plane p = p_camera.xform4(Plane(1, 0, -1, 1));
+	SubSurfaceScatteringPushConstant params = {};
+	params.camera_z_far = p_camera.get_z_far();
+	params.camera_z_near = p_camera.get_z_near();
+	params.orthogonal = p_camera.is_orthogonal();
+	params.unit_size = p.normal.x / p.d;
+	params.screen_size[0] = p_size.x;
+	params.screen_size[1] = p_size.y;
+	params.scale = sss_scale;
+	params.depth_scale = sss_depth_scale;
+	return params;
+}
+
 void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_diffuse, RID p_depth, const Projection &p_camera, const Size2i &p_screen_size) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
@@ -1925,25 +1947,12 @@ void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffer
 	uint32_t mipmaps = 1; // Image::get_image_required_mipmaps(p_screen_size.x, p_screen_size.y, Image::FORMAT_RGBAH);
 	RID intermediate = p_render_buffers->create_texture(SNAME("SSR"), SNAME("intermediate"), format, usage_bits, RD::TEXTURE_SAMPLES_1, p_screen_size, layers, mipmaps);
 
-	Plane p = p_camera.xform4(Plane(1, 0, -1, 1));
-	p.normal /= p.d;
-	float unit_size = p.normal.x;
-
-	{ //scale color and depth to half
+	SubSurfaceScatteringPushConstant params = sss_parameters(p_camera, p_screen_size);
+	{
 		RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 
-		sss.push_constant.camera_z_far = p_camera.get_z_far();
-		sss.push_constant.camera_z_near = p_camera.get_z_near();
-		sss.push_constant.orthogonal = p_camera.is_orthogonal();
-		sss.push_constant.unit_size = unit_size;
-		sss.push_constant.screen_size[0] = p_screen_size.x;
-		sss.push_constant.screen_size[1] = p_screen_size.y;
-		sss.push_constant.vertical = false;
-		sss.push_constant.scale = sss_scale;
-		sss.push_constant.depth_scale = sss_depth_scale;
-
 		RID shader = sss.shader.version_get_shader(sss.shader_version, sss_quality - 1);
-		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, sss.pipelines[sss_quality - 1].get_rid());
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, sss_pipeline());
 
 		RD::Uniform u_diffuse_with_sampler(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_diffuse }));
 		RD::Uniform u_diffuse(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ p_diffuse }));
@@ -1957,7 +1966,7 @@ void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffer
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_intermediate), 1);
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 2, u_depth_with_sampler), 2);
 
-		RD::get_singleton()->compute_list_set_push_constant(compute_list, &sss.push_constant, sizeof(SubSurfaceScatteringPushConstant));
+		RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(params));
 
 		RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_screen_size.width, p_screen_size.height, 1);
 
@@ -1969,8 +1978,8 @@ void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffer
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_diffuse), 1);
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 2, u_depth_with_sampler), 2);
 
-		sss.push_constant.vertical = true;
-		RD::get_singleton()->compute_list_set_push_constant(compute_list, &sss.push_constant, sizeof(SubSurfaceScatteringPushConstant));
+		params.vertical = true;
+		RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(params));
 
 		RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_screen_size.width, p_screen_size.height, 1);
 

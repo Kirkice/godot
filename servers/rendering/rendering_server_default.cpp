@@ -39,6 +39,10 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_globals.h"
 
+#if defined(DEBUG_ENABLED) && defined(RD_ENABLED)
+#include "servers/rendering/renderer_rd/render_graph_capture.h"
+#endif
+
 #ifndef XR_DISABLED
 #include "servers/xr/xr_server.h"
 #endif
@@ -166,9 +170,17 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 	}
 
 	frame_profile_frame = RSG::utilities->get_captured_timestamps_frame();
+#if defined(DEBUG_ENABLED) && defined(RD_ENABLED)
+	RendererRD::RG::GraphCapture::finish_frame();
+#endif
 
 	if (print_gpu_profile) {
 		GodotProfileZoneGrouped(_profile_zone, "gpu_profile");
+#ifdef RD_ENABLED
+		if (RD *rd = RD::get_singleton()) {
+			print_gpu_profile_peak_memory = MAX(print_gpu_profile_peak_memory, rd->get_memory_usage(RD::MEMORY_TOTAL));
+		}
+#endif
 		if (print_frame_profile_ticks_from == 0) {
 			print_frame_profile_ticks_from = OS::get_singleton()->get_ticks_usec();
 		}
@@ -197,6 +209,10 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 		print_frame_profile_frame_count++;
 		if (ticks_elapsed > 1000000) {
 			print_line("GPU PROFILE (total " + rtos(total_time) + "ms): ");
+			if (print_gpu_profile_peak_memory) {
+				print_line(vformat("RD peak memory: %d bytes", print_gpu_profile_peak_memory));
+				print_gpu_profile_peak_memory = 0;
+			}
 
 			float print_threshold = 0.01;
 			for (const KeyValue<String, float> &E : print_gpu_profile_task_time) {
@@ -263,6 +279,9 @@ void RenderingServerDefault::_init() {
 }
 
 void RenderingServerDefault::_finish() {
+#if defined(DEBUG_ENABLED) && defined(RD_ENABLED)
+	RendererRD::RG::GraphCapture::clear();
+#endif
 	if (test_cube.is_valid()) {
 		free_rid(test_cube);
 	}

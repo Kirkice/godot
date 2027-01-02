@@ -3843,7 +3843,12 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/shading/overrides/force_lambert_over_burley.mobile", true);
 
 	GLOBAL_DEF_RST_BASIC(PropertyInfo(Variant::INT, "rendering/renderer/clustered_path", PROPERTY_HINT_ENUM, "Forward+,Deferred"), 0);
-	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/renderer/deferred_debug", PROPERTY_HINT_ENUM, "Disabled,Base Color,Normal,Visibility Roughness Metallic,Shading Model,Instance,Linear Depth,Direct Light,Directional Shadow Mask"), 0);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/renderer/deferred_debug", PROPERTY_HINT_ENUM, "Disabled,Base Color,Normal,Visibility Roughness Metallic,Shading Model,Instance,Linear Depth,Direct Light,Directional Shadow Mask,Raw Shadow Mask,Previous Shadow Mask"), 0);
+	GLOBAL_DEF_RST("rendering/renderer/render_graph_debug", false);
+	GLOBAL_DEF_RST("rendering/renderer/render_graph_reuse", true);
+	GLOBAL_DEF_RST("rendering/renderer/deferred_compute", false);
+	GLOBAL_DEF_RST("rendering/renderer/deferred_shadow_half_size", false);
+	GLOBAL_DEF_RST("rendering/renderer/deferred_shadow_temporal", false);
 
 	GLOBAL_DEF_RST("rendering/driver/depth_prepass/enable", true);
 	GLOBAL_DEF_RST("rendering/driver/depth_prepass/disable_for_vendors", "PowerVR,Mali,Adreno,Apple");

@@ -456,6 +456,9 @@
 	}
 
 #ifndef USE_VERTEX_LIGHTING
+#ifdef MODE_DEFERRED_COMPUTE
+	if ((local_flags & HAS_OMNI) != 0u)
+#endif
 	{ //omni lights
 
 		uint cluster_omni_offset = cluster_offset;
@@ -475,6 +478,9 @@
 			mask &= cluster_get_range_clip_mask(i, item_min, item_max);
 
 			uint merged_mask = subgroupBroadcastFirst(subgroupOr(mask));
+#ifdef MODE_DEFERRED_COMPUTE
+			merged_mask = prune_tile_lights(merged_mask, i, tile, false);
+#endif
 			while (merged_mask != 0) {
 				uint bit = findMSB(merged_mask);
 				merged_mask &= ~(1u << bit);
@@ -517,6 +523,9 @@
 		}
 	}
 
+#ifdef MODE_DEFERRED_COMPUTE
+	if ((local_flags & HAS_SPOT) != 0u)
+#endif
 	{ //spot lights
 
 		uint cluster_spot_offset = cluster_offset + implementation_data.cluster_type_size;
@@ -536,6 +545,9 @@
 			mask &= cluster_get_range_clip_mask(i, item_min, item_max);
 
 			uint merged_mask = subgroupBroadcastFirst(subgroupOr(mask));
+#ifdef MODE_DEFERRED_COMPUTE
+			merged_mask = prune_tile_lights(merged_mask, i, tile, true);
+#endif
 			while (merged_mask != 0) {
 				uint bit = findMSB(merged_mask);
 				merged_mask &= ~(1u << bit);

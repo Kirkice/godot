@@ -45,7 +45,8 @@ enum class LoadOp { CLEAR,
 	LOAD };
 enum class PassType { RASTER,
 	COMPUTE,
-	COPY };
+	COPY,
+	MIXED };
 enum class Use { SAMPLE,
 	IMAGE,
 	COLOR,
@@ -61,11 +62,7 @@ enum class Mode { READ,
 	WRITE,
 	READ_WRITE };
 
-struct Range {
-	uint32_t mip = 0, mips = 0, layer = 0, layers = 0; // Zero counts mean the rest of the resource.
-	uint32_t offset = 0, bytes = 0;
-	uint8_t aspects = 0; // 0 = all, 1 = color, 2 = depth, 4 = stencil.
-};
+using Range = RenderingDeviceFrame::Range;
 
 template <Kind K>
 struct Handle {
@@ -126,6 +123,8 @@ struct Access {
 	Range range; // Normalized absolute range.
 	Use use = Use::SAMPLE;
 	Mode mode = Mode::READ;
+	bool scene_resource = false; // Bound by the scene recorder.
+	bool imported_binding = false; // Already present in an imported descriptor set.
 	Binding binding = { INVALID, INVALID }; // For colors, binding.binding is the MRT index.
 	RID sampler;
 	LoadOp load = LoadOp::DONT_CARE;
@@ -183,18 +182,18 @@ public:
 	}
 };
 
-template <typename Context>
+template <typename... Context>
 struct Callback {
 	void *data = nullptr;
-	void (*invoke)(void *, Context &) = nullptr;
+	void (*invoke)(void *, Context &...) = nullptr;
 
 	template <typename T>
 	void set(CallbackArena &p_arena, T p_callback) {
 		data = p_arena.store(std::move(p_callback));
-		invoke = [](void *p_data, Context &p_context) { (*static_cast<T *>(p_data))(p_context); };
+		invoke = [](void *p_data, Context &...p_context) { (*static_cast<T *>(p_data))(p_context...); };
 	}
 	explicit operator bool() const { return invoke != nullptr; }
-	void operator()(Context &p_context) const { invoke(data, p_context); }
+	void operator()(Context &...p_context) const { invoke(data, p_context...); }
 };
 
 // Only the legacy scene list recorder owns per-surface pipelines and sets.
@@ -213,13 +212,13 @@ struct Pass {
 	LocalVector<PassID> after;
 	LocalVector<Transfer> transfers; // Includes preservation copies before raster/compute.
 	bool side_effect = false;
-	bool explicit_order = false;
+	uint32_t scene_color_slots = 0; // Fixed MRT layout, including trailing unused locations.
 	Callback<ComputeContext> compute;
 	Callback<RasterContext> raster;
-
 	Callback<SceneDrawList> scene;
+	Callback<> effect;
 
-	bool is_opaque() const { return scene || !imported_sets.is_empty(); }
+	bool is_opaque() const { return effect || scene || !imported_sets.is_empty(); }
 };
 
 class PassBuilder {
@@ -237,8 +236,10 @@ public:
 	void depends_on(PassID p_other);
 	void side_effect();
 	void set_pipeline(RID p_pipeline);
-	// Borrow an entire external set until execution. Its contents are tracked by RD, not versioned by RG.
+	// Borrow a set until execution. Declare graph-visible inputs without rebinding them.
 	void import_uniform_set(uint32_t p_set, RID p_uniform_set);
+	void read_imported(Binding p_at, TextureHandle p_texture);
+	void read_imported(Binding p_at, BufferHandle p_buffer);
 	void sampled_texture(Binding p_at, TextureHandle p_texture, RID p_sampler = RID());
 	TextureHandle write_storage_texture(Binding p_at, TextureHandle p_texture);
 	TextureHandle read_write_storage_texture(Binding p_at, TextureHandle p_texture);
@@ -253,6 +254,21 @@ class ComputePassBuilder : public PassBuilder {
 	friend class RenderGraph;
 	using PassBuilder::PassBuilder;
 };
+// Effects own their RD lists, pipelines and sets. Only imported resources
+// crossing the boundary are visible to the graph.
+class EffectPassBuilder : private PassBuilder {
+	friend class RenderGraph;
+	using PassBuilder::PassBuilder;
+
+public:
+	void read(TextureHandle p_texture) { sampled_texture({ INVALID, INVALID }, p_texture); }
+	void read_image(TextureHandle p_texture) { read_storage_texture({ INVALID, INVALID }, p_texture); }
+	TextureHandle update_image(TextureHandle p_texture) { return read_write_storage_texture({ INVALID, INVALID }, p_texture); }
+	TextureHandle write(TextureHandle p_texture) { return write_storage_texture({ INVALID, INVALID }, p_texture); }
+	BufferHandle write(BufferHandle p_buffer) { return write_buffer({ INVALID, INVALID }, p_buffer); }
+	TextureHandle update_depth(TextureHandle p_texture);
+	TextureHandle write_color(TextureHandle p_texture);
+};
 class RasterPassBuilder : public PassBuilder {
 	friend class RenderGraph;
 	using PassBuilder::PassBuilder;
@@ -263,6 +279,17 @@ public:
 	TextureHandle write_depth(TextureHandle p_depth, LoadOp p_load, float p_clear = 0, uint32_t p_stencil = 0);
 	TextureHandle read_write_depth(TextureHandle p_depth);
 	void read_depth(TextureHandle p_depth);
+	void read_scene_texture(TextureHandle p_texture) {
+		Access a;
+		a.scene_resource = true;
+		texture(p_texture, a);
+	}
+	void read_scene_buffer(BufferHandle p_buffer) {
+		Access a;
+		a.scene_resource = true;
+		a.use = Use::STORAGE;
+		buffer(p_buffer, a);
+	}
 };
 
 class ComputeContext {
@@ -312,6 +339,13 @@ class RenderGraph {
 	LocalVector<Slot> slots;
 	String diagnostic;
 	bool frozen = false, compiled = false, executed = false;
+	bool debug_dump = false, debug_profile = false;
+#ifdef DEBUG_ENABLED
+	RID capture_target;
+	Size2i capture_size;
+	void capture_snapshot(const LocalVector<RID> &p_physical) const;
+#endif
+	void dump_plan(const LocalVector<RID> &p_physical) const;
 	PassID add_pass(const String &p_name, PassType p_type);
 	uint32_t add_resource(Resource p_desc);
 	uint32_t access(PassID p_pass, uint64_t p_graph, Kind p_kind, Access p_access);
@@ -336,6 +370,10 @@ public:
 	void export_texture(TextureHandle p_src, TextureHandle p_dst);
 	void export_buffer(BufferHandle p_src, BufferHandle p_dst);
 	void depends_on(PassID p_pass, PassID p_predecessor);
+	void set_debug(bool p_dump, bool p_profile);
+#ifdef DEBUG_ENABLED
+	void watch_view(RID p_target, Size2i p_size);
+#endif
 	Error compile();
 	Error execute();
 	const String &get_error() const { return diagnostic; }
@@ -354,13 +392,24 @@ public:
 		}
 		return data;
 	}
+	template <typename Setup, typename Execute>
+	PassID add_effect_pass(const String &p_name, Setup p_setup, Execute p_execute, PassType p_type = PassType::COMPUTE) {
+		PassID id = add_pass(p_name, p_type);
+		if (id != INVALID) {
+			EffectPassBuilder builder(*this, id);
+			p_setup(builder);
+			passes[id].effect.set(callbacks, std::move(p_execute));
+		}
+		return id;
+	}
 	template <typename T, typename Setup, typename Execute>
-	T add_scene_pass(const String &p_name, Setup p_setup, Execute p_execute) {
+	T add_scene_pass(const String &p_name, Setup p_setup, Execute p_execute, uint32_t p_color_slots = 0) {
 		T data{};
 		PassID id = add_pass(p_name, PassType::RASTER);
 		if (id != INVALID) {
 			RasterPassBuilder builder(*this, id);
 			p_setup(builder, data);
+			passes[id].scene_color_slots = p_color_slots;
 			passes[id].scene.set(callbacks, std::move(p_execute));
 		}
 		return data;

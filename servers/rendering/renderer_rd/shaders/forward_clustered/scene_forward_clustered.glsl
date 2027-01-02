@@ -168,20 +168,6 @@ layout(location = 13) out vec4 specular_light_interp;
 
 #include "../scene_forward_vertex_lights_inc.glsl"
 
-void cluster_get_item_range(uint p_offset, out uint item_min, out uint item_max, out uint item_from, out uint item_to) {
-	uint item_min_max = cluster_buffer.data[p_offset];
-	item_min = item_min_max & 0xFFFFu;
-	item_max = item_min_max >> 16;
-
-	item_from = item_min >> 5;
-	item_to = (item_max == 0) ? 0 : ((item_max - 1) >> 5) + 1; //side effect of how it is stored, as item_max 0 means no elements
-}
-
-uint cluster_get_range_clip_mask(uint i, uint z_min, uint z_max) {
-	int local_min = clamp(int(z_min) - int(i) * 32, 0, 31);
-	int mask_width = min(int(z_max) - int(z_min), 32 - local_min);
-	return bitfieldInsert(uint(0), uint(0xFFFFFFFF), local_min, mask_width);
-}
 #endif // !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && defined(USE_VERTEX_LIGHTING)
 
 #if defined(POINT_SIZE_USED) && defined(POINT_COORD_USED)
@@ -1143,20 +1129,6 @@ vec4 fog_process(vec3 vertex) {
 	return vec4(fog_color, fog_amount);
 }
 
-void cluster_get_item_range(uint p_offset, out uint item_min, out uint item_max, out uint item_from, out uint item_to) {
-	uint item_min_max = cluster_buffer.data[p_offset];
-	item_min = item_min_max & 0xFFFFu;
-	item_max = item_min_max >> 16;
-
-	item_from = item_min >> 5;
-	item_to = (item_max == 0) ? 0 : ((item_max - 1) >> 5) + 1; //side effect of how it is stored, as item_max 0 means no elements
-}
-
-uint cluster_get_range_clip_mask(uint i, uint z_min, uint z_max) {
-	int local_min = clamp(int(z_min) - int(i) * 32, 0, 31);
-	int mask_width = min(int(z_max) - int(z_min), 32 - local_min);
-	return bitfieldInsert(uint(0), uint(0xFFFFFFFF), local_min, mask_width);
-}
 
 #endif //!MODE_RENDER DEPTH
 
@@ -1182,26 +1154,28 @@ vec3 encode24(vec3 v) {
 }
 #endif // MODE_RENDER_NORMAL_ROUGHNESS
 
-#if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(SHADOWS_DISABLED)
-float object_shadow_visibility(uint light_index) {
-	// Four bits per directional light. Zero means no object shadows for this light.
-	uint object_layer = (implementation_data.object_shadow_layers >> (4u * light_index)) & 15u;
-	if (object_layer == 0u) {
-		return 1.0;
-	}
-	uint layer = object_layer - 1u;
-#ifdef USE_MULTIVIEW
-	layer = layer * 2u + uint(ViewIndex);
-#endif
-	return texelFetch(sampler2DArray(object_shadow_mask, SAMPLER_NEAREST_CLAMP), ivec3(gl_FragCoord.xy, layer), 0).r;
+#ifdef MODE_SHADOW_RESOLVE
+ivec2 shadow_receiver_pixel() {
+	// The filter uses the same top-left sample for every 2x2 footprint.
+	return ivec2(gl_FragCoord.xy) << int(draw_call.multimesh_motion_vectors_current_offset & 1u);
 }
 #endif
+
+#include "scene_forward_clustered_object_shadow_inc.glsl"
 
 void fragment_shader(in SceneData scene_data) {
 #ifdef MODE_DEFERRED_LIGHTING
 	// RD depth is already reverse-Z in [0, 1]. The projection includes this frame's jitter.
+#ifdef MODE_SHADOW_RESOLVE
+	ivec2 pixel = shadow_receiver_pixel();
+	// Rotate PCSS blocker and filter disks even when the viewport doesn't run TAA.
+	if (draw_call.multimesh_motion_vectors_previous_offset != 0u) {
+		scene_data.taa_frame_count = float(draw_call.multimesh_motion_vectors_previous_offset - 1u);
+	}
+#else
 	ivec2 pixel = ivec2(gl_FragCoord.xy);
-	vec2 screen_uv = gl_FragCoord.xy * scene_data.screen_pixel_size;
+#endif
+	vec2 screen_uv = (vec2(pixel) + 0.5) * scene_data.screen_pixel_size;
 	float depth = texelFetch(sampler2D(gbuffer_depth, SAMPLER_NEAREST_CLAMP), pixel, 0).r;
 	vec4 position = inv_projection_matrix * vec4(screen_uv * 2.0 - 1.0, depth, 1.0);
 	vec3 vertex = position.xyz / position.w;
@@ -1603,7 +1577,13 @@ void fragment_shader(in SceneData scene_data) {
 	float roughness;
 	float metallic;
 	float specular;
-	uint model = decode_surface(pixel, albedo, ao, normal, roughness, metallic, specular, instance_index);
+	vec4 surface = texelFetch(sampler2D(gbuffer_surface, SAMPLER_NEAREST_CLAMP), pixel, 0);
+	uint model = surface_model(surface);
+	bool debug_attributes = draw_call.uv_offset > 0u && draw_call.uv_offset < 7u;
+	if (model == 0u || (!debug_attributes && !is_deferred_lit(model))) {
+		discard;
+	}
+	decode_surface(pixel, surface, model, albedo, ao, normal, roughness, metallic, specular, instance_index);
 	if (draw_call.uv_offset > 0u && draw_call.uv_offset < 7u) {
 		debug_surface(draw_call.uv_offset, model, albedo, normal, ao, roughness, metallic, instance_index, -vertex.z / scene_data.z_far);
 		return;
@@ -1612,9 +1592,13 @@ void fragment_shader(in SceneData scene_data) {
 #ifndef MODE_SHADOW_RESOLVE
 	float resolved_shadow = 1.0;
 	if (draw_call.instance_index != 0xFFFFFFFFu) {
-		resolved_shadow = texelFetch(sampler2D(directional_shadow_mask, SAMPLER_NEAREST_CLAMP), pixel, 0).r;
+		ivec2 mask_pixel = pixel;
+		if (draw_call.uv_offset == 9u && textureSize(sampler2D(directional_shadow_mask, SAMPLER_NEAREST_CLAMP), 0) != textureSize(sampler2D(gbuffer_depth, SAMPLER_NEAREST_CLAMP), 0)) {
+			mask_pixel /= 2;
+		}
+		resolved_shadow = texelFetch(sampler2D(directional_shadow_mask, SAMPLER_NEAREST_CLAMP), mask_pixel, 0).r;
 	}
-	if (draw_call.uv_offset == 8u) {
+	if (draw_call.uv_offset >= 8u) {
 		debug_surface(8u, model, albedo, normal, resolved_shadow, roughness, metallic, instance_index, 0.0);
 		return;
 	}

@@ -35,10 +35,15 @@
 #include "core/debugger/engine_debugger.h"
 #include "core/debugger/engine_profiler.h"
 #include "core/io/resource_loader.h"
+#include "core/object/callable_mp.h"
 #include "core/object/script_language.h"
 #include "core/os/os.h"
 #include "servers/display/display_server.h"
 #include "servers/rendering/rendering_server.h"
+
+#if defined(DEBUG_ENABLED) && defined(RD_ENABLED)
+#include "servers/rendering/renderer_rd/render_graph_capture.h"
+#endif
 
 #define CHECK_SIZE(arr, expected, what) ERR_FAIL_COND_V_MSG((uint32_t)arr.size() < (uint32_t)(expected), false, String("Malformed ") + what + " message from script debugger, message too short. Expected size: " + itos(expected) + ", actual size: " + itos(arr.size()))
 #define CHECK_END(arr, expected, what) ERR_FAIL_COND_V_MSG((uint32_t)arr.size() > (uint32_t)expected, false, String("Malformed ") + what + " message from script debugger, message too long. Expected size: " + itos(expected) + ", actual size: " + itos(arr.size()))
@@ -403,6 +408,11 @@ Error ServersDebugger::_capture(void *p_user, const String &p_cmd, const Array &
 	r_captured = true;
 	if (p_cmd == "memory") {
 		singleton->_send_resource_usage();
+#if defined(DEBUG_ENABLED) && defined(RD_ENABLED)
+	} else if (p_cmd == "render_graph") {
+		ERR_FAIL_COND_V(p_data.size() != 3 || p_data[0].get_type() != Variant::INT || p_data[1].get_type() != Variant::INT || p_data[2].get_type() != Variant::STRING, ERR_INVALID_DATA);
+		RS::get_singleton()->call_on_render_thread(callable_mp_static(&RendererRD::RG::GraphCapture::request).bind(p_data[0], p_data[1], p_data[2]));
+#endif
 	} else if (p_cmd == "draw") { // Forced redraw.
 		// For camera override to stay live when the game is paused from the editor.
 		double delta = 0.0;
